@@ -1,0 +1,9 @@
+# The package holds the manifest, the licence, the changelog, the readme, the icon and the compiled extension, nothing else.
+# tools/check-vsix.js checks the package's file list.
+**
+!package.json
+!LICENSE
+!CHANGELOG.md
+!README.md
+!icon.png
+!out/*.js

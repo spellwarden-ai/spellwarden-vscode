@@ -1,0 +1,84 @@
+{
+  "name": "spellwarden",
+  "displayName": "Spellwarden",
+  "description": "Checks the agent skills, MCP servers and agent instruction files in your workspace with the local Spellwarden scanner, and shows each finding in place with the fix. Nothing leaves your machine.",
+  "version": "0.1.0",
+  "publisher": "spellwarden",
+  "license": "Apache-2.0",
+  "icon": "icon.png",
+  "homepage": "https://github.com/spellwarden-ai/spellwarden-vscode",
+  "repository": {"type": "git", "url": "https://github.com/spellwarden-ai/spellwarden-vscode.git"},
+  "bugs": {"url": "https://github.com/spellwarden-ai/spellwarden-vscode/issues"},
+  "engines": {"vscode": "^1.90.0"},
+  "categories": ["Linters", "AI"],
+  "keywords": ["mcp", "agent skills", "security", "claude", "cursor", "copilot", "ai agents", "prompt injection"],
+  "main": "./out/extension.js",
+  "extensionKind": ["workspace"],
+  "activationEvents": ["onStartupFinished"],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "Spellwarden runs the scanner on the files of the workspace. It stays off until you trust the workspace."
+    },
+    "virtualWorkspaces": {
+      "supported": false,
+      "description": "Spellwarden runs a program on your machine over real files, so it needs a folder on disk."
+    }
+  },
+  "contributes": {
+    "commands": [
+      {"command": "spellwarden.scanWorkspace", "title": "Scan the workspace", "category": "Spellwarden"},
+      {"command": "spellwarden.showOutput", "title": "Show the scan log", "category": "Spellwarden"}
+    ],
+    "configuration": {
+      "title": "Spellwarden",
+      "properties": {
+        "spellwarden.scannerPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "markdownDescription": "Full path of the `spellwarden` program (on Windows, `spellwarden.exe`). Leave it empty to use `spellwarden` from your PATH. A workspace cannot set this."
+        },
+        "spellwarden.scanOnSave": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Scan a folder of the workspace when agent content in it is saved, created or deleted."
+        },
+        "spellwarden.scanOnOpen": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Scan a folder once when it is opened, if it holds agent content."
+        },
+        "spellwarden.debounceMs": {
+          "type": "number",
+          "default": 800,
+          "minimum": 200,
+          "maximum": 10000,
+          "markdownDescription": "Milliseconds to wait after the last change before a scan starts."
+        },
+        "spellwarden.timeLimitSeconds": {
+          "type": "number",
+          "default": 60,
+          "minimum": 5,
+          "maximum": 600,
+          "markdownDescription": "The scanner's time limit for reading skills and instruction files. A scan that reaches it is shown as incomplete."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "tsc -p .",
+    "pretest": "npm run build",
+    "test": "node --test \"out/test/unit/**/*.test.js\"",
+    "test:integration": "npm run build && node out/test/integration/run.js",
+    "package": "vsce package --no-dependencies",
+    "check:vsix": "node tools/check-vsix.js"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.8",
+    "@types/vscode": "1.90.0",
+    "@vscode/test-electron": "2.5.2",
+    "@vscode/vsce": "4.1.0",
+    "typescript": "5.9.3"
+  }
+}

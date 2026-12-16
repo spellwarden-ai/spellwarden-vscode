@@ -1,0 +1,54 @@
+import { test } from "node:test";
+import * as assert from "node:assert/strict";
+import { describeAll, describeState, planDiagnostics, severityOf, wayOut } from "../../model";
+import type { ParsedReport } from "../../report";
+
+const report = (over: Partial<ParsedReport> = {}): ParsedReport => ({ exitCode: 0, findings: [], suppressed: 0, findingsOmitted: 0, unreadEntries: 0, errors: [], notices: [], ...over });
+
+test("severities map to editor severities", () => {
+  assert.equal(severityOf("critical"), 0);
+  assert.equal(severityOf("high"), 0);
+  assert.equal(severityOf("medium"), 1);
+  assert.equal(severityOf("low"), 2);
+});
+
+test("a diagnostic message is built from fixed words and cleaned one-line pieces, never Markdown from the repository", () => {
+  const plan = planDiagnostics("/w", report({
+    findings: [{ ruleId: "SW-CFG-001", severity: "medium", title: "Title", path: "a/.mcp.json", line: null, member: "[x](https://evil.example)", fix: "Do it.", ruleUrl: null, inTests: true }],
+  }), "posix");
+  const d = plan.diagnostics[0]!;
+  assert.equal(d.line, null);
+  assert.equal(d.message, "Title\nIn: [x](https://evil.example)\nThis file is in tests or fixtures.\nHow to fix: Do it.");
+  assert.equal(d.link, null);
+});
+
+test("every error has a way out, and the connected-mode ones say the extension never connects", () => {
+  for (const code of ["time_limit", "too_large", "unreadable", "unsafe_path", "settings_invalid", "parser_unavailable", "something_new"]) {
+    assert.ok(wayOut(code).length > 20, code);
+  }
+  assert.match(wayOut("connected_required"), /never uses/);
+});
+
+test("the wording of each state", () => {
+  assert.equal(describeState({ kind: "clean", suppressed: 0 }).level, "ok");
+  assert.equal(describeState({ kind: "findings", count: 2, omitted: 0, suppressed: 0 }).text, "2 findings");
+  assert.equal(describeState({ kind: "findings", count: 1, omitted: 0, suppressed: 0 }).text, "1 finding");
+  const incomplete = describeState({ kind: "incomplete", unread: 1, findings: 0, detail: "x", keptEarlier: false });
+  assert.equal(incomplete.level, "error");
+  assert.match(incomplete.detail, /not a clean result/);
+  assert.match(describeState({ kind: "failed", reason: "timeout", detail: "d" }).detail, /Earlier findings are kept/);
+  assert.match(describeState({ kind: "missing", reason: "not_found", detail: "d" }).detail, /pipx install spellwarden/);
+  assert.match(describeState({ kind: "missing", reason: "too_old", detail: "d" }).detail, /pipx upgrade spellwarden/);
+});
+
+test("over several folders the worst state leads and each folder is listed", () => {
+  const all = describeAll([
+    { name: "a", state: { kind: "clean", suppressed: 0 } },
+    { name: "b", state: { kind: "incomplete", unread: 1, findings: 2, detail: "x", keptEarlier: false } },
+    { name: "c", state: { kind: "findings", count: 3, omitted: 0, suppressed: 0 } },
+  ]);
+  assert.equal(all.text, "incomplete, 2 findings");
+  assert.equal(all.level, "error");
+  assert.match(all.detail, /a: no findings/);
+  assert.match(all.detail, /c: 3 findings/);
+});

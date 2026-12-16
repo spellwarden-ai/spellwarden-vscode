@@ -1,0 +1,233 @@
+// From a report to what the editor shows, with no editor API: the planned diagnostics, the way out of each error, and
+// the state of a folder with its wording. The glue in extension.ts only applies these.
+
+import type { Finding, ParsedReport, Problem, Severity } from "./report";
+import { resolveInside, type Platform } from "./paths";
+import { plainText } from "./sanitize";
+
+/** 0 error, 1 warning, 2 information, as vscode.DiagnosticSeverity. */
+export type PlannedSeverity = 0 | 1 | 2;
+
+export interface PlannedDiagnostic {
+  absPath: string;
+  /** 1-based, or null for the whole file (shown on its first line). */
+  line: number | null;
+  severity: PlannedSeverity;
+  message: string;
+  code: string;
+  link: string | null;
+  kind: "finding" | "unread";
+}
+
+export interface Plan {
+  diagnostics: PlannedDiagnostic[];
+  /** Findings and errors whose path is not a file inside the folder: shown in the log and the status, never as a diagnostic. */
+  withoutFile: Problem[];
+}
+
+export function severityOf(severity: Severity): PlannedSeverity {
+  switch (severity) {
+    case "critical":
+    case "high":
+      return 0;
+    case "medium":
+      return 1;
+    case "low":
+      return 2;
+  }
+}
+
+/** One sentence, in the extension's own words, for what a person can do about content the scanner did not read. */
+export function wayOut(code: string): string {
+  switch (code) {
+    case "time_limit":
+      return "Raise spellwarden.timeLimitSeconds, or leave the large part out with exclude in .spellwarden/config.yml, then save again.";
+    case "connected_required":
+    case "connected_config":
+    case "connected_no_credential":
+    case "connected_unavailable":
+    case "connected_auth":
+      return "This repository asks for connected mode, which the extension never uses because nothing leaves your machine. Scan it in CI, or change the setting in .spellwarden/config.yml.";
+    case "settings_invalid":
+    case "baseline_invalid":
+    case "lock_unreadable":
+      return "Correct the file named here as the message says, then save again.";
+    case "unsafe_path":
+    case "case_collision":
+      return "Remove or repair the link or the file names named here, or leave them out with exclude in .spellwarden/config.yml.";
+    case "parser_unavailable":
+    case "crash":
+      return `Update the scanner with: pipx upgrade spellwarden`;
+    case "too_large":
+    case "package_too_large":
+    case "unreadable":
+    case "truncated":
+    case "too_deep":
+    case "not_utf8":
+    case "not_json":
+    case "not_an_object":
+    case "duplicate_key":
+    case "a2a_cards_limit":
+    case "instructions_limit":
+    case "framework_code_limit":
+    case "dependencies_limit":
+      return "Fix or shrink what is named here, or leave it out with exclude in .spellwarden/config.yml, then save again.";
+    default:
+      return "Read the message, then narrow the scan with exclude in .spellwarden/config.yml, or update the scanner with: pipx upgrade spellwarden";
+  }
+}
+
+function findingMessage(finding: Finding): string {
+  const lines = [finding.title];
+  if (finding.member !== null) {
+    lines.push(`In: ${finding.member}`);
+  }
+  if (finding.inTests) {
+    lines.push("This file is in tests or fixtures.");
+  }
+  lines.push(finding.fix !== null ? `How to fix: ${finding.fix}` : "No fix text for this rule: see its page.");
+  return lines.join("\n");
+}
+
+export function planDiagnostics(root: string, report: ParsedReport, platform: Platform): Plan {
+  const diagnostics: PlannedDiagnostic[] = [];
+  const withoutFile: Problem[] = [];
+  for (const finding of report.findings) {
+    const absPath = resolveInside(root, finding.path, platform);
+    if (absPath === undefined) {
+      withoutFile.push({ code: finding.ruleId, path: plainText(finding.path, 200), message: finding.title });
+      continue;
+    }
+    diagnostics.push({
+      absPath,
+      line: finding.line,
+      severity: severityOf(finding.severity),
+      message: findingMessage(finding),
+      code: finding.ruleId,
+      link: finding.ruleUrl,
+      kind: "finding",
+    });
+  }
+  for (const error of report.errors) {
+    const absPath = resolveInside(root, error.path, platform);
+    if (absPath === undefined) {
+      withoutFile.push(error);
+      continue;
+    }
+    diagnostics.push({
+      absPath,
+      line: null,
+      severity: 1,
+      message: `Not read completely, so this scan is incomplete.\n${error.message}\nWay out: ${wayOut(error.code)}`,
+      code: error.code,
+      link: null,
+      kind: "unread",
+    });
+  }
+  return { diagnostics, withoutFile };
+}
+
+// ---- the state of a folder ----
+
+export type FailureReason = "cancelled" | "timeout" | "crash" | "unparseable" | "too_large";
+
+export type ScanState =
+  | { kind: "idle" }
+  | { kind: "scanning" }
+  | { kind: "off" }
+  | { kind: "missing"; reason: "not_found" | "bad_setting" | "too_old" | "unreadable_version"; detail: string }
+  | { kind: "clean"; suppressed: number }
+  | { kind: "findings"; count: number; omitted: number; suppressed: number }
+  | { kind: "incomplete"; unread: number; findings: number; detail: string; keptEarlier: boolean }
+  | { kind: "failed"; reason: FailureReason; detail: string };
+
+export type Level = "ok" | "busy" | "warn" | "error" | "off";
+
+export interface Description {
+  text: string;
+  detail: string;
+  level: Level;
+}
+
+function plural(n: number, one: string, many: string): string {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
+export function describeState(state: ScanState): Description {
+  switch (state.kind) {
+    case "idle":
+      return { text: "ready", detail: "No scan yet. Save agent content, or run Spellwarden: Scan the workspace.", level: "off" };
+    case "off":
+      return { text: "off", detail: "Scanning on save is switched off in the settings. Run Spellwarden: Scan the workspace to scan once.", level: "off" };
+    case "scanning":
+      return { text: "scanning", detail: "A scan is running.", level: "busy" };
+    case "missing":
+      return {
+        text: "scanner missing",
+        detail:
+          state.reason === "too_old"
+            ? `${state.detail}\nNothing was scanned. Update with: pipx upgrade spellwarden`
+            : `${state.detail}\nNothing was scanned. Install with: pipx install spellwarden`,
+        level: "error",
+      };
+    case "clean":
+      return {
+        text: "no findings",
+        detail: `Everything was read and no finding is open.${state.suppressed > 0 ? ` ${plural(state.suppressed, "finding is", "findings are")} accepted by a baseline or a reviewed line.` : ""}`,
+        level: "ok",
+      };
+    case "findings":
+      return {
+        text: plural(state.count + state.omitted, "finding", "findings"),
+        detail: `Everything was read. ${plural(state.count + state.omitted, "open finding", "open findings")}${state.omitted > 0 ? `, ${state.omitted} not shown` : ""}. Open the Problems panel.`,
+        level: "warn",
+      };
+    case "incomplete":
+      return {
+        text: "incomplete",
+        detail: `Not everything was read, so this is not a clean result. ${state.detail}${state.findings > 0 ? ` ${plural(state.findings, "finding", "findings")} found in what was read.` : ""}${state.keptEarlier ? " Earlier findings are kept." : ""}`,
+        level: "error",
+      };
+    case "failed":
+      return {
+        text: "scan failed",
+        detail: `${state.detail} Earlier findings are kept and may be out of date.`,
+        level: "error",
+      };
+  }
+}
+
+/** One line for the status bar over several folders: the worst state first, counts added. */
+export function describeAll(entries: readonly { name: string; state: ScanState }[]): Description {
+  if (entries.length === 0) {
+    return { text: "ready", detail: "No folder is open.", level: "off" };
+  }
+  const priority = (state: ScanState): number => {
+    switch (state.kind) {
+      case "missing":
+        return 7;
+      case "failed":
+        return 6;
+      case "incomplete":
+        return 5;
+      case "findings":
+        return 4;
+      case "scanning":
+        return 3;
+      case "clean":
+        return 2;
+      case "idle":
+        return 1;
+      case "off":
+        return 0;
+    }
+  };
+  const worst = entries.reduce((a, b) => (priority(b.state) > priority(a.state) ? b : a));
+  const base = describeState(worst.state);
+  const details = entries.map((e) => `${plainText(e.name, 80)}: ${describeState(e.state).text}`);
+  const text = worst.state.kind === "incomplete" && worst.state.findings > 0 ? `incomplete, ${plural(worst.state.findings, "finding", "findings")}` : base.text;
+  if (entries.length > 1) {
+    return { text, detail: `${base.detail}\n\n${details.join("\n")}`, level: base.level };
+  }
+  return { text, detail: base.detail, level: base.level };
+}
