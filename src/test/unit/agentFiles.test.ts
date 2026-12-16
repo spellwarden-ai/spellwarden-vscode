@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import * as assert from "node:assert/strict";
-import { isAgentContentPath, isSkillMember, WATCH_GLOB } from "../../agentFiles";
+import { isAgentContentPath, isFrameworkManifestPath, isFrameworkSourcePath, isSkillMember, mentionsMcpFramework } from "../../agentFiles";
 
 test("the file kinds the scanner reads are recognised, whatever their case and depth", () => {
   const yes = [
@@ -28,11 +28,21 @@ test("other files, and files under skipped folders, are not", () => {
   }
 });
 
-test("the watcher pattern names the same places", () => {
-  for (const part of ["SKILL.md", "AGENTS.md", ".mcp.json", ".claude/rules/**", ".github/hooks/**", ".spellwarden/config.yml", "agent-card.json", ".cursorrules"]) {
-    assert.ok(WATCH_GLOB.includes(part), part);
+test("a source file or manifest of a framework project is a candidate, and its text decides", () => {
+  for (const path of ["agent.py", "src/app.ts", "nb/demo.ipynb", "x.tsx", "pkg/main.mjs"]) {
+    assert.ok(isFrameworkSourcePath(path), path);
   }
-  assert.ok(WATCH_GLOB.startsWith("**/{") && WATCH_GLOB.endsWith("}"));
+  for (const path of ["README.md", "node_modules/x/a.js", "a.txt"]) {
+    assert.ok(!isFrameworkSourcePath(path), path);
+  }
+  for (const path of ["pyproject.toml", "package.json", "svc/requirements-dev.txt", "uv.lock", "pnpm-lock.yaml", "Pipfile"]) {
+    assert.ok(isFrameworkManifestPath(path), path);
+  }
+  assert.ok(!isFrameworkManifestPath("notes.txt"));
+  assert.ok(mentionsMcpFramework("from langchain_mcp_adapters.client import MultiServerMCPClient"));
+  assert.ok(mentionsMcpFramework('import { MCPServerStdio } from "@openai/agents"'));
+  assert.ok(mentionsMcpFramework("dependencies = ['openai-agents']"));
+  assert.ok(!mentionsMcpFramework("print('hello')"));
 });
 
 test("a file inside a skill is a member, one beside it is not", async () => {

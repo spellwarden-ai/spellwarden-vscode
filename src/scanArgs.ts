@@ -3,13 +3,19 @@
 // own environment (SPELLWARDEN_ORG, SPELLWARDEN_API_KEY, proxies, CI variables) can switch one on. The extension makes
 // no network call itself. The unit tests pin the exact list below.
 
-export const MIN_SCANNER_VERSION = "1.31.0";
+// 1.36.0 takes git from absolute PATH directories only and lists files without fetching. The extension keeps its own
+// defences as well (neutral working directory, git environment), but never runs an older scanner.
+export const MIN_SCANNER_VERSION = "1.36.0";
 
-/** The scan: the folder is the current directory, the report is JSON on stdout, findings never change the exit code. */
-export function buildScanArgs(timeLimitSeconds: number): string[] {
+/**
+ * The scan of one folder, named by its absolute path: the scanner is NOT started in the folder (see `neutralCwd` in
+ * folderScan.ts), because a program of the workspace could otherwise be found there. The report is JSON on stdout and
+ * findings never change the exit code. Paths in the report and the settings file are relative to the scanned folder.
+ */
+export function buildScanArgs(root: string, timeLimitSeconds: number): string[] {
   return [
     "scan",
-    ".",
+    root,
     "--format",
     "json",
     "--fail-on",
@@ -69,6 +75,18 @@ export const FORCED_ENV: Readonly<Record<string, string>> = {
   PYTHONIOENCODING: "utf-8",
   PYTHONDONTWRITEBYTECODE: "1",
   NO_COLOR: "1",
+  // Windows: never look for a program in the current directory.
+  NoDefaultCurrentDirectoryInExePath: "1",
+  // git, which the scanner starts to list files, may not connect, prompt or fetch, whatever the repository's own
+  // .git/config says; and a repository's configuration may not start a file system monitor.
+  GIT_ALLOW_PROTOCOL: "none",
+  GIT_NO_LAZY_FETCH: "1",
+  GIT_TERMINAL_PROMPT: "0",
+  GIT_CONFIG_COUNT: "2",
+  GIT_CONFIG_KEY_0: "core.fsmonitor",
+  GIT_CONFIG_VALUE_0: "false",
+  GIT_CONFIG_KEY_1: "protocol.allow",
+  GIT_CONFIG_VALUE_1: "never",
 };
 
 /**

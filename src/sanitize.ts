@@ -26,3 +26,15 @@ export function plainText(input: unknown, max: number): string {
   }
   return `${cut}\u2026`;
 }
+
+/**
+ * Text for the output channel, which turns an address or a file path in a line into a link that opens it. Text from a
+ * repository must not become one: an address gets its colon bracketed, and a path that starts at a root (or at the
+ * home directory) is broken after its first character. Relative paths stay as they are.
+ */
+export function neutralizeForLog(text: string): string {
+  return text
+    .replace(/([A-Za-z][A-Za-z0-9+.-]*):\/\//g, "$1[:]//")
+    .replace(/\bwww\./gi, "www[.]")
+    .replace(/(^|[\s("'=,;<>[\]])([\\/~]|[A-Za-z]:[\\/])/g, "$1$2 ");
+}

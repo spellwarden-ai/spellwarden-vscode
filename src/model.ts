@@ -37,6 +37,21 @@ export function severityOf(severity: Severity): PlannedSeverity {
   }
 }
 
+/**
+ * Errors that say the scan did not read the content at all (a settings or baseline file that did not load, a scanner
+ * that crashed or could not load a parser, a refused request): the report then holds no findings because nothing was
+ * judged, and the earlier findings must stay.
+ */
+const SCAN_LEVEL_ERRORS: ReadonlySet<string> = new Set([
+  "settings_invalid", "baseline_invalid", "lock_unreadable", "invalid_input", "crash", "path_not_directory", "staged_unavailable",
+  "parser_unavailable", "signature_check_unavailable", "osv_db_unusable", "policy_not_found", "policy_invalid", "org_rules_incomplete",
+  "registry_check_failed", "registry_check_too_large",
+]);
+
+export function isScanLevelError(code: string): boolean {
+  return SCAN_LEVEL_ERRORS.has(code) || code.startsWith("connected_") || code.startsWith("workstation_");
+}
+
 /** One sentence, in the extension's own words, for what a person can do about content the scanner did not read. */
 export function wayOut(code: string): string {
   switch (code) {
@@ -136,8 +151,8 @@ export type ScanState =
   | { kind: "scanning" }
   | { kind: "off" }
   | { kind: "missing"; reason: "not_found" | "bad_setting" | "too_old" | "unreadable_version"; detail: string }
-  | { kind: "clean"; suppressed: number }
-  | { kind: "findings"; count: number; omitted: number; suppressed: number }
+  | { kind: "clean"; suppressed: number; leftOut: string[] }
+  | { kind: "findings"; count: number; omitted: number; suppressed: number; leftOut: string[] }
   | { kind: "incomplete"; unread: number; findings: number; detail: string; keptEarlier: boolean }
   | { kind: "failed"; reason: FailureReason; detail: string };
 
@@ -151,6 +166,14 @@ export interface Description {
 
 function plural(n: number, one: string, many: string): string {
   return `${n} ${n === 1 ? one : many}`;
+}
+
+function leftOutText(leftOut: readonly string[]): string {
+  if (leftOut.length === 0) {
+    return "";
+  }
+  const shown = leftOut.slice(0, 4).join("; ");
+  return ` Left out: ${shown}${leftOut.length > 4 ? `; and ${leftOut.length - 4} more (see the scan log)` : ""}.`;
 }
 
 export function describeState(state: ScanState): Description {
@@ -167,31 +190,33 @@ export function describeState(state: ScanState): Description {
         detail:
           state.reason === "too_old"
             ? `${state.detail}\nNothing was scanned. Update with: pipx upgrade spellwarden`
-            : `${state.detail}\nNothing was scanned. Install with: pipx install spellwarden`,
+            : state.reason === "bad_setting"
+              ? `${state.detail}\nNothing was scanned.`
+              : `${state.detail}\nNothing was scanned. Install with: pipx install spellwarden`,
         level: "error",
       };
     case "clean":
       return {
-        text: "no findings",
-        detail: `Everything was read and no finding is open.${state.suppressed > 0 ? ` ${plural(state.suppressed, "finding is", "findings are")} accepted by a baseline or a reviewed line.` : ""}`,
-        level: "ok",
+        text: state.leftOut.length > 0 ? "no findings, parts left out" : "no findings",
+        detail: `${state.leftOut.length === 0 ? "Everything was read and no finding is open." : "No finding is open in what was scanned."}${leftOutText(state.leftOut)}${state.suppressed > 0 ? ` ${plural(state.suppressed, "finding is", "findings are")} accepted by a baseline or a reviewed line.` : ""}`,
+        level: state.leftOut.length > 0 ? "warn" : "ok",
       };
     case "findings":
       return {
         text: plural(state.count + state.omitted, "finding", "findings"),
-        detail: `Everything was read. ${plural(state.count + state.omitted, "open finding", "open findings")}${state.omitted > 0 ? `, ${state.omitted} not shown` : ""}. Open the Problems panel.`,
+        detail: `${state.leftOut.length === 0 ? "Everything was read." : "Findings in what was scanned."} ${plural(state.count + state.omitted, "open finding", "open findings")}${state.omitted > 0 ? `, ${state.omitted} not shown` : ""}. Open the Problems panel.${leftOutText(state.leftOut)}`,
         level: "warn",
       };
     case "incomplete":
       return {
         text: "incomplete",
-        detail: `Not everything was read, so this is not a clean result. ${state.detail}${state.findings > 0 ? ` ${plural(state.findings, "finding", "findings")} found in what was read.` : ""}${state.keptEarlier ? " Earlier findings are kept." : ""}`,
+        detail: `Not everything was read, so this is not a clean result. ${state.detail}${state.findings > 0 ? ` ${plural(state.findings, "finding", "findings")} found in what was read.` : ""}${state.keptEarlier ? " Earlier findings are kept, marked as from the earlier scan." : ""}`,
         level: "error",
       };
     case "failed":
       return {
         text: "scan failed",
-        detail: `${state.detail} Earlier findings are kept and may be out of date.`,
+        detail: `${state.detail} Earlier findings are kept, marked as from the earlier scan, and may be out of date.`,
         level: "error",
       };
   }

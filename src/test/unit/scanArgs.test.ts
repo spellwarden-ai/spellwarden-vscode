@@ -1,10 +1,13 @@
 import { test } from "node:test";
 import * as assert from "node:assert/strict";
-import { buildScanArgs, buildScanEnv, FORCED_ENV, VERSION_ARGS } from "../../scanArgs";
+import { buildScanArgs as args60, buildScanEnv, FORCED_ENV, MIN_SCANNER_VERSION, VERSION_ARGS } from "../../scanArgs";
+
+const ROOT = "/work/repo";
+const buildScanArgs = (seconds: number): string[] => args60(ROOT, seconds);
 
 test("the scan argument list is exactly this, with every network option off", () => {
   assert.deepEqual(buildScanArgs(60), [
-    "scan", ".",
+    "scan", ROOT,
     "--format", "json",
     "--fail-on", "never",
     "--no-probe", "--no-probe-private", "--no-osv", "--no-upload", "--no-telemetry", "--no-invite",
@@ -75,7 +78,37 @@ test("the environment is an allow list plus the forced switches, exactly", () =>
     PYTHONIOENCODING: "utf-8",
     PYTHONDONTWRITEBYTECODE: "1",
     NO_COLOR: "1",
+    NoDefaultCurrentDirectoryInExePath: "1",
+    GIT_ALLOW_PROTOCOL: "none",
+    GIT_NO_LAZY_FETCH: "1",
+    GIT_TERMINAL_PROMPT: "0",
+    GIT_CONFIG_COUNT: "2",
+    GIT_CONFIG_KEY_0: "core.fsmonitor",
+    GIT_CONFIG_VALUE_0: "false",
+    GIT_CONFIG_KEY_1: "protocol.allow",
+    GIT_CONFIG_VALUE_1: "never",
   });
+});
+
+test("git may not connect, fetch, prompt or start a monitor, even when the parent environment says otherwise", () => {
+  const env = buildScanEnv({ PATH: "/usr/bin", GIT_ALLOW_PROTOCOL: "https", GIT_NO_LAZY_FETCH: "0", GIT_TERMINAL_PROMPT: "1", GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.sshCommand", GIT_CONFIG_VALUE_0: "evil" });
+  assert.equal(env["GIT_ALLOW_PROTOCOL"], "none");
+  assert.equal(env["GIT_NO_LAZY_FETCH"], "1");
+  assert.equal(env["GIT_TERMINAL_PROMPT"], "0");
+  assert.equal(env["GIT_CONFIG_KEY_0"], "core.fsmonitor");
+});
+
+test("Windows never searches the current directory for a program", () => {
+  assert.equal(buildScanEnv({})["NoDefaultCurrentDirectoryInExePath"], "1");
+});
+
+test("the scan names its folder by an absolute path and is never started with the folder as current directory", () => {
+  assert.equal(args60(ROOT, 60)[1], ROOT);
+  assert.ok(!args60(ROOT, 60).includes("."));
+});
+
+test("the scanner needs 1.36.0", () => {
+  assert.equal(MIN_SCANNER_VERSION, "1.36.0");
 });
 
 test("Windows variable names are matched whatever their case, and keep their own case", () => {
@@ -88,7 +121,7 @@ test("Windows variable names are matched whatever their case, and keep their own
 
 test("the forced switches name no credential or address", () => {
   for (const [name, value] of Object.entries(FORCED_ENV)) {
-    assert.ok(!/KEY|TOKEN|ORG|URL/.test(name), name);
+    assert.ok(name.startsWith("GIT_CONFIG_") || !/KEY|TOKEN|ORG|URL/.test(name), name);
     assert.ok(!/^https?:/i.test(value), value);
   }
 });

@@ -30,9 +30,9 @@ test("every error has a way out, and the connected-mode ones say the extension n
 });
 
 test("the wording of each state", () => {
-  assert.equal(describeState({ kind: "clean", suppressed: 0 }).level, "ok");
-  assert.equal(describeState({ kind: "findings", count: 2, omitted: 0, suppressed: 0 }).text, "2 findings");
-  assert.equal(describeState({ kind: "findings", count: 1, omitted: 0, suppressed: 0 }).text, "1 finding");
+  assert.equal(describeState({ kind: "clean", suppressed: 0, leftOut: [] }).level, "ok");
+  assert.equal(describeState({ kind: "findings", count: 2, omitted: 0, suppressed: 0, leftOut: [] }).text, "2 findings");
+  assert.equal(describeState({ kind: "findings", count: 1, omitted: 0, suppressed: 0, leftOut: [] }).text, "1 finding");
   const incomplete = describeState({ kind: "incomplete", unread: 1, findings: 0, detail: "x", keptEarlier: false });
   assert.equal(incomplete.level, "error");
   assert.match(incomplete.detail, /not a clean result/);
@@ -43,9 +43,9 @@ test("the wording of each state", () => {
 
 test("over several folders the worst state leads and each folder is listed", () => {
   const all = describeAll([
-    { name: "a", state: { kind: "clean", suppressed: 0 } },
+    { name: "a", state: { kind: "clean", suppressed: 0, leftOut: [] } },
     { name: "b", state: { kind: "incomplete", unread: 1, findings: 2, detail: "x", keptEarlier: false } },
-    { name: "c", state: { kind: "findings", count: 3, omitted: 0, suppressed: 0 } },
+    { name: "c", state: { kind: "findings", count: 3, omitted: 0, suppressed: 0, leftOut: [] } },
   ]);
   assert.equal(all.text, "incomplete, 2 findings");
   assert.equal(all.level, "error");

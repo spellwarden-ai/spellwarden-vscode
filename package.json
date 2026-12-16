@@ -47,7 +47,7 @@
         "spellwarden.scanOnOpen": {
           "type": "boolean",
           "default": true,
-          "markdownDescription": "Scan a folder once when it is opened, if it holds agent content."
+          "markdownDescription": "Scan a folder once when it is opened."
         },
         "spellwarden.debounceMs": {
           "type": "number",

@@ -68,7 +68,10 @@ jobs:
           if [ -d scanner-venv/Scripts ]; then BIN=scanner-venv/Scripts; else BIN=scanner-venv/bin; fi
           "$BIN/python" -m pip install --require-hashes --no-deps -r tools/scanner-requirements.txt
           "$BIN/spellwarden" version
-          echo "SPELLWARDEN_TEST_SCANNER_DIR=$PWD/$BIN" >> "$GITHUB_ENV"
+          DIR="$PWD/$BIN"
+          # On Windows the shell is Git Bash: VS Code needs the Windows form of the path.
+          if command -v cygpath >/dev/null 2>&1; then DIR="$(cygpath -w "$DIR")"; fi
+          echo "SPELLWARDEN_TEST_SCANNER_DIR=$DIR" >> "$GITHUB_ENV"
       - name: Install the pinned tools
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Run the integration test (Linux, under a virtual display)

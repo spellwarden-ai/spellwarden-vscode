@@ -73,6 +73,11 @@ function inSkippedFolder(segments: readonly string[]): boolean {
   return segments.slice(0, -1).some((segment) => SKIPPED_SEGMENTS.has(segment));
 }
 
+/** True when any part of the path is a folder the scanner never enters (.git, node_modules, virtual environments). */
+export function isSkippedPath(relative: string): boolean {
+  return relative.toLowerCase().split("/").some((segment) => SKIPPED_SEGMENTS.has(segment));
+}
+
 /** `relative` is the path inside the workspace folder, with forward slashes. */
 export function isAgentContentPath(relative: string): boolean {
   const lower = relative.toLowerCase();
@@ -95,21 +100,30 @@ export function isAgentContentPath(relative: string): boolean {
   return false;
 }
 
-/** The patterns for a file system watcher: the same list as globs. Events it reports are filtered again by isAgentContentPath. */
-export const WATCH_GLOB: string = `**/{${[
-  ...FILE_ENDINGS.map((ending) => ending),
-  ...FOLDERS.map(({ folder }) => `${folder}**`),
-  "SKILL.md",
-  "AGENTS.md",
-  "CLAUDE.md",
-  "GEMINI.md",
-  "AGENT.md",
-  "AGENTS.override.md",
-  "AGENTS.local.md",
-  "CLAUDE.local.md",
-  ".cursorrules",
-  ".windsurfrules",
-].join(",")}}`;
+const FRAMEWORK_SOURCE = /\.(?:py|ipynb|js|mjs|cjs|jsx|ts|mts|cts|tsx)$/i;
+const FRAMEWORK_MANIFESTS: ReadonlySet<string> = new Set([
+  "pyproject.toml", "pipfile", "uv.lock", "poetry.lock", "pipfile.lock", "package.json", "package-lock.json", "npm-shrinkwrap.json",
+  "yarn.lock", "pnpm-lock.yaml",
+]);
+const FRAMEWORK_WORDS = /langchain|openai[-_]agents|@openai\/agents|agents\.mcp|MultiServerMCPClient|MCPAdapter|MCPServerStdio|MCPServerSse|MCPServerStreamableHttp|HostedMCPTool/i;
+
+/** A source file the scanner reads for MCP servers declared through an agent framework (its README: "MCP server in framework code"). */
+export function isFrameworkSourcePath(relative: string): boolean {
+  const segments = relative.toLowerCase().split("/").filter((s) => s !== "");
+  return segments.length > 0 && !inSkippedFolder(segments) && FRAMEWORK_SOURCE.test(segments[segments.length - 1] ?? "");
+}
+
+/** A manifest or lock file whose text names a framework puts its directory in the scan. `requirements*.txt` too. */
+export function isFrameworkManifestPath(relative: string): boolean {
+  const segments = relative.toLowerCase().split("/").filter((s) => s !== "");
+  const name = segments[segments.length - 1] ?? "";
+  return segments.length > 0 && !inSkippedFolder(segments) && (FRAMEWORK_MANIFESTS.has(name) || /^requirements.*\.txt$/.test(name));
+}
+
+/** True when the text names one of the frameworks, so a save of the file may change what a scan finds. */
+export function mentionsMcpFramework(text: string): boolean {
+  return FRAMEWORK_WORDS.test(text);
+}
 
 /**
  * True when a file lies inside a skill: some folder from its own up to the workspace folder holds a SKILL.md. Every

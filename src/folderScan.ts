@@ -11,7 +11,8 @@
 import { buildScanArgs, buildScanEnv, MIN_SCANNER_VERSION, VERSION_ARGS } from "./scanArgs";
 import { runProcess, type RunOptions, type RunOutcome } from "./process";
 import { parseReport, ReportParseError, type ParsedReport } from "./report";
-import { planDiagnostics, wayOut, type Plan, type ScanState } from "./model";
+import { isScanLevelError, planDiagnostics, wayOut, type Plan, type ScanState } from "./model";
+import { classifyNotice, describeLeftOut, settingsLeaveOut } from "./notices";
 import { plainText } from "./sanitize";
 import { compareVersions, formatVersion, parseVersion, parseVersionOutput, type Version } from "./version";
 import type { Platform } from "./paths";
@@ -32,6 +33,14 @@ export interface FolderScanResult {
 export interface ScanParams {
   executable: string;
   root: string;
+  /**
+   * The directory the scanner is started in: one that a workspace cannot write and that is not the shared temp root. The
+   * scanner is never started in the folder it scans, so a program of the workspace cannot be found as "the current
+   * directory's" (Windows searches there first).
+   */
+  neutralCwd: string;
+  /** The text of the folder's `.spellwarden/config.yml`, when there is one (bounded by the caller). */
+  readSettings?: () => Promise<string | undefined>;
   timeLimitSeconds: number;
   parentEnv: Readonly<Record<string, string | undefined>>;
   platform: Platform;
@@ -47,8 +56,8 @@ export async function scanFolder(params: ScanParams): Promise<FolderScanResult> 
   const run = params.run ?? runProcess;
   const options: RunOptions = {
     executable: params.executable,
-    args: buildScanArgs(params.timeLimitSeconds),
-    cwd: params.root,
+    args: buildScanArgs(params.root, params.timeLimitSeconds),
+    cwd: params.neutralCwd,
     env: buildScanEnv(params.parentEnv),
     timeoutMs: (params.timeLimitSeconds + HARD_LIMIT_MARGIN_SECONDS) * 1000,
     maxOutputBytes: MAX_OUTPUT_BYTES,
@@ -94,15 +103,13 @@ export async function scanFolder(params: ScanParams): Promise<FolderScanResult> 
     log.push(`The scanner said: ${stderrLine}`);
   }
 
-  if (outcome.code === 2 || (report !== undefined && report.exitCode === 2)) {
-    if (report === undefined) {
-      const detail = `The scanner stopped before it finished${stderrLine !== "" ? `: ${stderrLine}` : ""} (${parseProblem}).`;
-      log.push(`Incomplete: ${detail}`);
-      return { state: { kind: "incomplete", unread: 0, findings: 0, detail, keptEarlier: true }, log };
-    }
-    return incomplete(params, report, log);
+  const exitTwo = outcome.code === 2 || (report !== undefined && report.exitCode === 2);
+  if (exitTwo && report === undefined) {
+    const detail = `The scanner stopped before it finished${stderrLine !== "" ? `: ${stderrLine}` : ""} (${parseProblem}).`;
+    log.push(`Incomplete: ${detail}`);
+    return { state: { kind: "incomplete", unread: 0, findings: 0, detail, keptEarlier: true }, log };
   }
-  if (outcome.code !== 0 && outcome.code !== 1) {
+  if (!exitTwo && outcome.code !== 0 && outcome.code !== 1) {
     const detail = `The scanner ended with exit code ${outcome.code}${stderrLine !== "" ? `: ${stderrLine}` : ""}.`;
     log.push(detail);
     return { state: { kind: "failed", reason: "crash", detail }, log };
@@ -112,43 +119,60 @@ export async function scanFolder(params: ScanParams): Promise<FolderScanResult> 
     log.push(detail);
     return { state: { kind: "failed", reason: "unparseable", detail }, log };
   }
-  if (report.errors.length > 0 || report.unreadEntries > 0) {
-    // A report that names an error, or that this reader could not read in full, is never a clean result.
-    return incomplete(params, report, log);
-  }
 
   const plan = planDiagnostics(params.root, report, params.platform);
   for (const item of plan.withoutFile) {
     log.push(`${item.code} ${item.path}: ${item.message}`);
   }
-  logNotices(report, log);
+
+  // What the scan left out, by the notices (decided code by code in notices.ts) and by the repository's own settings.
+  const leftOut: string[] = [];
+  const skipped: string[] = [];
+  for (const notice of report.notices) {
+    const effect = classifyNotice(notice.code);
+    if (effect === "incomplete") {
+      skipped.push(`${notice.path !== "" ? `${plainText(notice.path, 200)}: ` : ""}${notice.message}`);
+    } else if (effect === "left_out") {
+      leftOut.push(describeLeftOut(notice));
+    }
+  }
+  if (params.readSettings !== undefined) {
+    try {
+      const text = await params.readSettings();
+      if (text !== undefined) {
+        leftOut.push(...settingsLeaveOut(text).map((reason) => `${reason} in .spellwarden/config.yml`));
+      }
+    } catch {
+      // No settings file, or one that cannot be read: the scanner reports its own errors.
+    }
+  }
+  for (const line of leftOut) {
+    log.push(`Left out: ${line}`);
+  }
+
+  if (exitTwo || report.errors.length > 0 || report.unreadEntries > 0 || skipped.length > 0) {
+    // A report that names an error, skipped content, or that this reader could not read in full is never clean.
+    return incomplete(report, plan, log, exitTwo, skipped, leftOut);
+  }
   if (report.findings.length === 0 && report.findingsOmitted === 0) {
-    return { state: { kind: "clean", suppressed: report.suppressed }, plan, log };
+    return { state: { kind: "clean", suppressed: report.suppressed, leftOut }, plan, log };
   }
   return {
-    state: { kind: "findings", count: report.findings.length, omitted: report.findingsOmitted, suppressed: report.suppressed },
+    state: { kind: "findings", count: report.findings.length, omitted: report.findingsOmitted, suppressed: report.suppressed, leftOut },
     plan,
     log,
   };
 }
 
-function logNotices(report: ParsedReport, log: string[]): void {
-  for (const notice of report.notices) {
-    if (notice.code === "symlink_skipped") {
-      log.push(`Linked folder not followed, so what it leads to was not judged: ${notice.path}`);
-    }
-  }
-}
-
-function incomplete(params: ScanParams, report: ParsedReport, log: string[]): FolderScanResult {
-  const plan = planDiagnostics(params.root, report, params.platform);
+function incomplete(report: ParsedReport, plan: Plan, log: string[], exitTwo: boolean, skipped: string[], leftOut: string[]): FolderScanResult {
   const parts: string[] = [];
   for (const error of report.errors) {
     log.push(`Not read: ${error.path === "" ? "(the scan)" : error.path}: ${error.message}`);
     parts.push(error.path !== "" ? `${error.path}: ${error.message}` : error.message);
   }
-  for (const item of plan.withoutFile) {
-    log.push(`${item.code} ${item.path}: ${item.message}`);
+  for (const line of skipped) {
+    log.push(`Skipped: ${line}`);
+    parts.push(line);
   }
   if (report.unreadEntries > 0) {
     const text = `${report.unreadEntries} entries of the report could not be read by the extension.`;
@@ -158,19 +182,19 @@ function incomplete(params: ScanParams, report: ParsedReport, log: string[]): Fo
   const ways = [...new Set(report.errors.map((e) => e.code))];
   const shown = parts.slice(0, 3).join(" | ");
   const more = parts.length > 3 ? ` (and ${parts.length - 3} more, see the scan log)` : "";
-  const way = ways.length > 0 ? ` Way out: ${wayOutFor(ways)}` : "";
-  logNotices(report, log);
-  return {
-    state: {
-      kind: "incomplete",
-      unread: report.errors.length + report.unreadEntries,
-      findings: report.findings.length,
-      detail: `${shown}${more}${way}`.trim() || "The scanner did not read everything.",
-      keptEarlier: false,
-    },
-    plan,
-    log,
+  const way = ways.length > 0 ? ` Way out: ${wayOutFor(ways)}` : skipped.length > 0 ? " Way out: leave the file out with exclude in .spellwarden/config.yml, or rename or shrink it." : "";
+  const left = leftOut.length > 0 ? ` Also left out: ${leftOut.slice(0, 2).join("; ")}.` : "";
+  // The scan did not read the content (a settings error, a crash, a refused request): its report holds no findings
+  // because nothing was judged, so the earlier findings stay.
+  const notRead = exitTwo && (report.errors.length === 0 || report.errors.some((e) => isScanLevelError(e.code)));
+  const state: ScanState = {
+    kind: "incomplete",
+    unread: report.errors.length + report.unreadEntries + skipped.length,
+    findings: notRead ? 0 : report.findings.length,
+    detail: `${shown}${more}${way}${left}`.trim() || "The scanner did not read everything.",
+    keptEarlier: notRead,
   };
+  return notRead ? { state, log } : { state, plan, log };
 }
 
 function wayOutFor(codes: readonly string[]): string {
@@ -186,13 +210,13 @@ export type VersionCheck =
 export async function checkScannerVersion(
   executable: string,
   parentEnv: Readonly<Record<string, string | undefined>>,
-  cwd: string,
+  neutralCwd: string,
   run: Runner = runProcess,
 ): Promise<VersionCheck> {
   const outcome = await run({
     executable,
     args: VERSION_ARGS,
-    cwd,
+    cwd: neutralCwd,
     env: buildScanEnv(parentEnv),
     timeoutMs: 30_000,
     maxOutputBytes: 64 * 1024,

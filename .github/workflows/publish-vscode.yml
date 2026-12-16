@@ -2,14 +2,14 @@ name: publish-vscode
 
 # Publishes the VS Code extension spellwarden.spellwarden to the Visual Studio Marketplace with trusted publishing
 # (OIDC): no token is stored. The Marketplace policy names this repository, this workflow file and the environment
-# vscode-marketplace. Only main and v* tags may use that environment.
+# vscode-marketplace. Only v* tags may use that environment.
 #
-# A release tag v<x.y.z> publishes that version; the tag must equal the version in package.json. A manual run
-# publishes main's version.
+# Only a release tag v<x.y.z> publishes, and only when the tag equals the version in package.json. There is no manual
+# run: a branch is never published. The unit tests and the integration test (a real VS Code and the real scanner) must
+# pass on Linux and Windows, in this same run, before the package is made and published.
 on:
   push:
     tags: ["v*"]
-  workflow_dispatch:
 
 permissions:
   contents: read
@@ -19,7 +19,74 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  unit:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version: "22"
+      - name: Install the pinned tools
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Build
+        run: npm run build
+      - name: Run the unit tests
+        run: npm test
+      - name: Package the extension and check its file list
+        run: |
+          npx --no-install vsce package --no-dependencies --out spellwarden.vsix
+          node tools/check-vsix.js
+
+  integration:
+    needs: unit
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version: "22"
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        with:
+          python-version: "3.12"
+      - name: Install the scanner with hashes
+        shell: bash
+        run: |
+          python -m venv scanner-venv
+          if [ -d scanner-venv/Scripts ]; then BIN=scanner-venv/Scripts; else BIN=scanner-venv/bin; fi
+          "$BIN/python" -m pip install --require-hashes --no-deps -r tools/scanner-requirements.txt
+          "$BIN/spellwarden" version
+          DIR="$PWD/$BIN"
+          # On Windows the shell is Git Bash: VS Code needs the Windows form of the path.
+          if command -v cygpath >/dev/null 2>&1; then DIR="$(cygpath -w "$DIR")"; fi
+          echo "SPELLWARDEN_TEST_SCANNER_DIR=$DIR" >> "$GITHUB_ENV"
+      - name: Install the pinned tools
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Run the integration test (Linux, under a virtual display)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a npm run test:integration
+      - name: Run the integration test (Windows)
+        if: runner.os == 'Windows'
+        run: npm run test:integration
+
   package:
+    needs: [unit, integration]
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -37,7 +104,6 @@ jobs:
         id: version
         run: echo "version=$(jq -r .version package.json)" >> "$GITHUB_OUTPUT"
       - name: Check the tag against the version
-        if: startsWith(github.ref, 'refs/tags/v')
         run: test "refs/tags/v${VERSION}" = "${GITHUB_REF}"
         env:
           VERSION: ${{ steps.version.outputs.version }}
