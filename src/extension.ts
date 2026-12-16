@@ -4,27 +4,28 @@
 import * as vscode from "vscode";
 import { promises as fs, constants as fsConstants } from "node:fs";
 import * as nodePath from "node:path";
-import { isAgentContentPath, isFrameworkManifestPath, isFrameworkSourcePath, isSkillMember, isSkippedPath, mentionsMcpFramework } from "./agentFiles";
-import { checkScannerVersion, scanFolder } from "./folderScan";
+import { NOTHING_SHOWN, type Shown } from "./earlier";
+import { checkScannerVersion, keepAll, scanFolder, type ScanParams } from "./folderScan";
 import { INSTALL_COMMAND, locateScanner, UPGRADE_COMMAND } from "./locate";
 import { describeAll, type Level, type Plan, type ScanState } from "./model";
 import { relativeInside, type Platform } from "./paths";
 import { clampInt } from "./scanArgs";
-import { FolderScheduler } from "./scheduler";
+import { FolderScheduler, MAX_WAIT_MS } from "./scheduler";
 import { neutralizeForLog, plainText } from "./sanitize";
+import { ShownPaths, startsScan, type ChangeKind } from "./triggers";
 
 const platform: Platform = process.platform === "win32" ? "win32" : "posix";
 const WHOLE_LINE_END = 1_000_000;
-const MAX_SETTINGS_BYTES = 64 * 1024;
 const MAX_SOURCE_BYTES = 1024 * 1024;
-const STALE_PREFIX = "(From an earlier scan.) ";
 
 interface FolderRecord {
   folder: vscode.WorkspaceFolder;
   state: ScanState;
   /** This folder's own diagnostics: folders that contain one another never share or delete each other's. */
   collection: vscode.DiagnosticCollection;
-  shown: Map<string, vscode.Uri>;
+  uris: Map<string, vscode.Uri>;
+  shown: Shown;
+  shownPaths: ShownPaths;
 }
 
 export interface ExtensionApi {
@@ -47,7 +48,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
     return {
       scanOnSave: cfg.get<boolean>("scanOnSave", true),
       scanOnOpen: cfg.get<boolean>("scanOnOpen", true),
-      debounceMs: clampInt(cfg.get<number>("debounceMs", 800), 200, 10_000, 800),
+      debounceMs: clampInt(cfg.get<number>("debounceMs", 800), 200, MAX_WAIT_MS, 800),
       timeLimit: clampInt(cfg.get<number>("timeLimitSeconds", 60), 5, 600, 60),
     };
   };
@@ -109,7 +110,11 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
     return new vscode.Range(index, 0, index, WHOLE_LINE_END);
   };
 
-  const applyPlan = (record: FolderRecord, plan: Plan): void => {
+  const apply = (record: FolderRecord, next: { shown: Shown; plan: Plan }): void => {
+    const { shown, plan } = next;
+    const root = record.folder.uri.fsPath;
+    record.shown = shown;
+    record.shownPaths = new ShownPaths(plan.diagnostics.map((d) => relativeInside(root, d.absPath, platform)).filter((p): p is string => p !== undefined));
     const grouped = new Map<string, { uri: vscode.Uri; list: vscode.Diagnostic[] }>();
     for (const planned of plan.diagnostics) {
       const uri = vscode.Uri.file(planned.absPath);
@@ -121,36 +126,15 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
       group.list.push(diagnostic);
       grouped.set(key, group);
     }
-    for (const [key, uri] of record.shown) {
+    for (const [key, uri] of record.uris) {
       if (!grouped.has(key)) {
         record.collection.delete(uri);
       }
     }
-    record.shown = new Map();
+    record.uris = new Map();
     for (const [key, group] of grouped) {
       record.collection.set(group.uri, group.list);
-      record.shown.set(key, group.uri);
-    }
-  };
-
-  /** The scan did not read the content: the earlier findings stay, marked as from the earlier scan. */
-  const markStale = (record: FolderRecord): void => {
-    for (const uri of record.shown.values()) {
-      const current = record.collection.get(uri) ?? [];
-      record.collection.set(
-        uri,
-        current.map((d) => {
-          if (d.message.startsWith(STALE_PREFIX)) {
-            return d;
-          }
-          const marked = new vscode.Diagnostic(d.range, `${STALE_PREFIX}${d.message}`, d.severity);
-          marked.source = d.source;
-          if (d.code !== undefined) {
-            marked.code = d.code;
-          }
-          return marked;
-        }),
-      );
+      record.uris.set(key, group.uri);
     }
   };
 
@@ -229,19 +213,31 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
     return scannerPath;
   };
 
-  const readSettings = (root: string) => async (): Promise<string | undefined> => {
-    const file = nodePath.join(root, ".spellwarden", "config.yml");
-    const handle = await fs.open(file, "r").catch(() => undefined);
-    if (handle === undefined) {
-      return undefined;
-    }
+  /** False only when the path is known to be gone: any other failure to look says nothing. */
+  const exists = async (p: string): Promise<boolean> => {
     try {
-      const buffer = Buffer.alloc(MAX_SETTINGS_BYTES);
-      const { bytesRead } = await handle.read(buffer, 0, MAX_SETTINGS_BYTES, 0);
-      return buffer.toString("utf8", 0, bytesRead);
-    } finally {
-      await handle.close();
+      await fs.lstat(p);
+      return true;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      return code !== "ENOENT" && code !== "ENOTDIR";
     }
+  };
+
+  const scanParams = (record: FolderRecord, executable: string, cwd: string): ScanParams => {
+    const root = record.folder.uri.fsPath;
+    return {
+      executable,
+      root,
+      neutralCwd: cwd,
+      earlier: record.shown,
+      exists,
+      // Only whether the file is there: what is in it is the scanner's to read.
+      hasOwnSettings: () => exists(nodePath.join(root, ".spellwarden", "config.yml")),
+      timeLimitSeconds: config().timeLimit,
+      parentEnv: process.env,
+      platform,
+    };
   };
 
   const scheduler = new FolderScheduler({
@@ -255,28 +251,21 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
       const cwd = await ensureNeutralCwd();
       const prepared = await prepareScanner(cwd);
       if (typeof prepared !== "string") {
+        const next = await keepAll(scanParams(record, "", cwd));
+        if (records.get(key) !== record) {
+          return;
+        }
+        apply(record, next);
         setState(record, prepared);
         log(record.folder.name, [`Not scanned: ${prepared.kind === "missing" ? prepared.detail : ""}`]);
         return;
       }
-      const root = record.folder.uri.fsPath;
-      const result = await scanFolder({
-        executable: prepared,
-        root,
-        neutralCwd: cwd,
-        readSettings: readSettings(root),
-        timeLimitSeconds: config().timeLimit,
-        parentEnv: process.env,
-        platform,
-        signal,
-      });
-      if (!records.has(key)) {
+      const result = await scanFolder({ ...scanParams(record, prepared, cwd), signal });
+      if (records.get(key) !== record) {
         return;
       }
-      if (result.plan !== undefined) {
-        applyPlan(record, result.plan);
-      } else if (result.state.kind !== "failed" || result.state.reason !== "cancelled") {
-        markStale(record);
+      if (result.next !== undefined) {
+        apply(record, result.next);
       }
       setState(record, result.state);
       log(record.folder.name, result.log.length > 0 ? result.log : [`Scan finished: ${describeAll([{ name: "", state: result.state }]).text}.`]);
@@ -284,7 +273,11 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
     onError: (key, error) => {
       const record = records.get(key);
       if (record !== undefined) {
-        markStale(record);
+        void keepAll(scanParams(record, "", "")).then((next) => {
+          if (records.get(key) === record) {
+            apply(record, next);
+          }
+        });
         setState(record, { kind: "failed", reason: "crash", detail: "The extension hit an error while scanning." });
         log(record.folder.name, [`Error: ${error instanceof Error ? plainText(error.message, 300) : "unknown"}`]);
       }
@@ -300,11 +293,13 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
       folder,
       state: config().scanOnSave ? { kind: "idle" } : { kind: "off" },
       collection: vscode.languages.createDiagnosticCollection("spellwarden"),
-      shown: new Map(),
+      uris: new Map(),
+      shown: NOTHING_SHOWN,
+      shownPaths: new ShownPaths(),
     });
     updateStatus();
     // Always scan on open when the setting is on: a search for agent files could miss some (a limit on results, the
-    // user's files.exclude), and a scan of a folder without agent content is quick and says "no findings".
+    // user's files.exclude), and a scan of a folder without agent content is quick and says "no open findings".
     if (config().scanOnOpen) {
       scheduler.runNow(key);
     }
@@ -356,14 +351,8 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
     }
   };
 
-  const shownUnder = (record: FolderRecord, uri: vscode.Uri): boolean => {
-    const own = uri.toString();
-    return [...record.shown.keys()].some((shown) => shown === own || shown.startsWith(`${own}/`));
-  };
-
   /** A file or folder was saved, created, changed or deleted: decide, for every workspace folder that holds it, whether to scan. */
-  const handleFile = async (uri: vscode.Uri, kind: "save" | "create" | "change" | "delete"): Promise<void> => {
-    const deleted = kind === "delete";
+  const handleFile = async (uri: vscode.Uri, kind: ChangeKind): Promise<void> => {
     if (uri.scheme !== "file" || !config().scanOnSave) {
       return;
     }
@@ -373,33 +362,22 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
       if (relative === undefined) {
         continue;
       }
-      if (deleted) {
-        // A deleted skill folder or file: its findings must go, whether or not the path looks like agent content.
-        if (isAgentContentPath(relative) || shownUnder(record, uri)) {
-          scheduler.request(key);
-        }
-        continue;
-      }
-      if (isSkippedPath(relative)) {
-        continue;
-      }
-      // A folder that appears (a skill copied or moved in) may hold agent content; one that merely changes does not say more.
-      let matches = isAgentContentPath(relative) || (kind === "create" && (await isDirectory(uri.fsPath)));
-      if (!matches) {
-        matches = await isSkillMember(relative, (folder) => listFolder(folder === "" ? root : nodePath.join(root, ...folder.split("/"))));
-      }
-      if (!matches && (isFrameworkSourcePath(relative) || isFrameworkManifestPath(relative))) {
-        const text = await readHead(uri.fsPath);
-        matches = text !== undefined && mentionsMcpFramework(text);
-      }
-      if (matches) {
+      const scan = await startsScan({
+        kind,
+        relative,
+        shown: record.shownPaths,
+        isDirectory: () => isDirectory(uri.fsPath),
+        listFolder: (folder) => listFolder(folder === "" ? root : nodePath.join(root, ...folder.split("/"))),
+        readText: () => readHead(uri.fsPath),
+      });
+      if (scan && records.get(key) === record) {
         scheduler.request(key);
       }
     }
   };
 
   // Every file event of the workspace is looked at cheaply (VS Code's own watcher excludes .git and node_modules by
-  // default): files inside a skill and framework code have no fixed name to watch.
+  // default): files inside a skill or a plugin and framework code have no fixed name to watch.
   const watcher = vscode.workspace.createFileSystemWatcher("**/*");
 
   context.subscriptions.push(
@@ -413,6 +391,8 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
     watcher.onDidDelete((uri) => void handleFile(uri, "delete")),
     vscode.workspace.onDidSaveTextDocument((doc) => void handleFile(doc.uri, "save")),
     vscode.workspace.onDidChangeWorkspaceFolders((event) => {
+      // A program found before may lie inside a folder that is now part of the workspace: look for the scanner again.
+      scannerPath = undefined;
       event.removed.forEach(removeFolder);
       event.added.forEach(addFolder);
     }),

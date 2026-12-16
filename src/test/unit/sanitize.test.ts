@@ -16,6 +16,12 @@ test("a path outside the folder cannot become a link in the log, a relative one 
   assert.ok(out.includes(".claude/skills/a/SKILL.md"));
 });
 
+test("a long line without an address is cleaned in linear time", () => {
+  const started = performance.now();
+  assert.equal(neutralizeForLog("a".repeat(200_000)).length, 200_000);
+  assert.ok(performance.now() - started < 1000, `${performance.now() - started} ms`);
+});
+
 test("plainText does not cut a surrogate pair", () => {
   assert.equal(plainText("ab\u{1F600}", 3), "ab\u2026");
 });

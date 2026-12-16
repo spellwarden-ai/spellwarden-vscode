@@ -1,7 +1,7 @@
 // From a report to what the editor shows, with no editor API: the planned diagnostics, the way out of each error, and
 // the state of a folder with its wording. The glue in extension.ts only applies these.
 
-import type { Finding, ParsedReport, Problem, Severity } from "./report";
+import type { Finding, Problem, Severity } from "./report";
 import { resolveInside, type Platform } from "./paths";
 import { plainText } from "./sanitize";
 
@@ -35,21 +35,6 @@ export function severityOf(severity: Severity): PlannedSeverity {
     case "low":
       return 2;
   }
-}
-
-/**
- * Errors that say the scan did not read the content at all (a settings or baseline file that did not load, a scanner
- * that crashed or could not load a parser, a refused request): the report then holds no findings because nothing was
- * judged, and the earlier findings must stay.
- */
-const SCAN_LEVEL_ERRORS: ReadonlySet<string> = new Set([
-  "settings_invalid", "baseline_invalid", "lock_unreadable", "invalid_input", "crash", "path_not_directory", "staged_unavailable",
-  "parser_unavailable", "signature_check_unavailable", "osv_db_unusable", "policy_not_found", "policy_invalid", "org_rules_incomplete",
-  "registry_check_failed", "registry_check_too_large",
-]);
-
-export function isScanLevelError(code: string): boolean {
-  return SCAN_LEVEL_ERRORS.has(code) || code.startsWith("connected_") || code.startsWith("workstation_");
 }
 
 /** One sentence, in the extension's own words, for what a person can do about content the scanner did not read. */
@@ -92,6 +77,9 @@ export function wayOut(code: string): string {
   }
 }
 
+/** Put before the message of a finding that the last scan did not judge again. */
+export const STALE_PREFIX = "(From an earlier scan.) ";
+
 function findingMessage(finding: Finding): string {
   const lines = [finding.title];
   if (finding.member !== null) {
@@ -104,36 +92,47 @@ function findingMessage(finding: Finding): string {
   return lines.join("\n");
 }
 
-export function planDiagnostics(root: string, report: ParsedReport, platform: Platform): Plan {
+type MaybeStale<T> = T & { readonly stale?: boolean };
+
+export function planDiagnostics(
+  root: string,
+  shown: { readonly findings: readonly MaybeStale<Finding>[]; readonly errors: readonly MaybeStale<Problem>[] },
+  platform: Platform,
+): Plan {
   const diagnostics: PlannedDiagnostic[] = [];
   const withoutFile: Problem[] = [];
-  for (const finding of report.findings) {
+  for (const finding of shown.findings) {
     const absPath = resolveInside(root, finding.path, platform);
     if (absPath === undefined) {
-      withoutFile.push({ code: finding.ruleId, path: plainText(finding.path, 200), message: finding.title });
+      if (finding.stale !== true) {
+        withoutFile.push({ code: finding.ruleId, path: plainText(finding.path, 200), message: finding.title });
+      }
       continue;
     }
     diagnostics.push({
       absPath,
       line: finding.line,
       severity: severityOf(finding.severity),
-      message: findingMessage(finding),
+      message: `${finding.stale === true ? STALE_PREFIX : ""}${findingMessage(finding)}`,
       code: finding.ruleId,
       link: finding.ruleUrl,
       kind: "finding",
     });
   }
-  for (const error of report.errors) {
-    const absPath = resolveInside(root, error.path, platform);
+  for (const error of shown.errors) {
+    // An error about an agent card names the card, not the file.
+    const absPath = resolveInside(root, error.path.replace(/^a2a-card:/, ""), platform);
     if (absPath === undefined) {
-      withoutFile.push(error);
+      if (error.stale !== true) {
+        withoutFile.push(error);
+      }
       continue;
     }
     diagnostics.push({
       absPath,
       line: null,
       severity: 1,
-      message: `Not read completely, so this scan is incomplete.\n${error.message}\nWay out: ${wayOut(error.code)}`,
+      message: `${error.stale === true ? STALE_PREFIX : ""}Not read completely, so this scan is incomplete.\n${error.message}\nWay out: ${wayOut(error.code)}`,
       code: error.code,
       link: null,
       kind: "unread",
@@ -151,9 +150,10 @@ export type ScanState =
   | { kind: "scanning" }
   | { kind: "off" }
   | { kind: "missing"; reason: "not_found" | "bad_setting" | "too_old" | "unreadable_version"; detail: string }
-  | { kind: "clean"; suppressed: number; leftOut: string[] }
-  | { kind: "findings"; count: number; omitted: number; suppressed: number; leftOut: string[] }
-  | { kind: "incomplete"; unread: number; findings: number; detail: string; keptEarlier: boolean }
+  | { kind: "clean"; suppressed: number; leftOut: string[]; ownSettings: boolean }
+  | { kind: "findings"; count: number; omitted: number; suppressed: number; leftOut: string[]; ownSettings: boolean }
+  /** `kept`: earlier findings that stay because the scan did not judge their content. */
+  | { kind: "incomplete"; unread: number; findings: number; detail: string; kept: number }
   | { kind: "failed"; reason: FailureReason; detail: string };
 
 export type Level = "ok" | "busy" | "warn" | "error" | "off";
@@ -174,6 +174,11 @@ function leftOutText(leftOut: readonly string[]): string {
   }
   const shown = leftOut.slice(0, 4).join("; ");
   return ` Left out: ${shown}${leftOut.length > 4 ? `; and ${leftOut.length - 4} more (see the scan log)` : ""}.`;
+}
+
+/** The extension never says that everything was read: the scanner chooses what it reads, and this says by what. */
+function scopeText(ownSettings: boolean): string {
+  return ` The scanner's own rules decide what it reads: git-ignored files, submodules, node_modules and the folder's scanner settings can leave parts out. The section "What a scan can leave out" of this extension's README lists them.${ownSettings ? " This folder has its own scanner settings (.spellwarden/config.yml), which can leave parts out." : ""}`;
 }
 
 export function describeState(state: ScanState): Description {
@@ -197,26 +202,26 @@ export function describeState(state: ScanState): Description {
       };
     case "clean":
       return {
-        text: state.leftOut.length > 0 ? "no findings, parts left out" : "no findings",
-        detail: `${state.leftOut.length === 0 ? "Everything was read and no finding is open." : "No finding is open in what was scanned."}${leftOutText(state.leftOut)}${state.suppressed > 0 ? ` ${plural(state.suppressed, "finding is", "findings are")} accepted by a baseline or a reviewed line.` : ""}`,
+        text: state.leftOut.length > 0 ? "no open findings, parts left out" : "no open findings",
+        detail: `No finding is open in what the scanner read.${leftOutText(state.leftOut)}${state.suppressed > 0 ? ` ${plural(state.suppressed, "finding is", "findings are")} accepted by a baseline or a reviewed line.` : ""}${scopeText(state.ownSettings)}`,
         level: state.leftOut.length > 0 ? "warn" : "ok",
       };
     case "findings":
       return {
         text: plural(state.count + state.omitted, "finding", "findings"),
-        detail: `${state.leftOut.length === 0 ? "Everything was read." : "Findings in what was scanned."} ${plural(state.count + state.omitted, "open finding", "open findings")}${state.omitted > 0 ? `, ${state.omitted} not shown` : ""}. Open the Problems panel.${leftOutText(state.leftOut)}`,
+        detail: `${plural(state.count + state.omitted, "open finding", "open findings")} in what the scanner read${state.omitted > 0 ? `, ${state.omitted} not shown` : ""}. Open the Problems panel.${leftOutText(state.leftOut)}${scopeText(state.ownSettings)}`,
         level: "warn",
       };
     case "incomplete":
       return {
         text: "incomplete",
-        detail: `Not everything was read, so this is not a clean result. ${state.detail}${state.findings > 0 ? ` ${plural(state.findings, "finding", "findings")} found in what was read.` : ""}${state.keptEarlier ? " Earlier findings are kept, marked as from the earlier scan." : ""}`,
+        detail: `Not everything was read, so this is not a clean result. ${state.detail}${state.findings > 0 ? ` ${plural(state.findings, "finding", "findings")} found in what was read.` : ""}${state.kept > 0 ? ` ${plural(state.kept, "earlier finding is", "earlier findings are")} kept for what was not judged, marked as from an earlier scan.` : ""}`,
         level: "error",
       };
     case "failed":
       return {
         text: "scan failed",
-        detail: `${state.detail} Earlier findings are kept, marked as from the earlier scan, and may be out of date.`,
+        detail: `${state.detail} Earlier findings are kept, marked as from an earlier scan, and may be out of date.`,
         level: "error",
       };
   }
@@ -250,7 +255,8 @@ export function describeAll(entries: readonly { name: string; state: ScanState }
   const worst = entries.reduce((a, b) => (priority(b.state) > priority(a.state) ? b : a));
   const base = describeState(worst.state);
   const details = entries.map((e) => `${plainText(e.name, 80)}: ${describeState(e.state).text}`);
-  const text = worst.state.kind === "incomplete" && worst.state.findings > 0 ? `incomplete, ${plural(worst.state.findings, "finding", "findings")}` : base.text;
+  const inIncomplete = worst.state.kind === "incomplete" ? worst.state.findings + worst.state.kept : 0;
+  const text = inIncomplete > 0 ? `incomplete, ${plural(inIncomplete, "finding", "findings")}` : base.text;
   if (entries.length > 1) {
     return { text, detail: `${base.detail}\n\n${details.join("\n")}`, level: base.level };
   }

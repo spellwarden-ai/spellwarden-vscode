@@ -42,7 +42,7 @@
         "spellwarden.scanOnSave": {
           "type": "boolean",
           "default": true,
-          "markdownDescription": "Scan a folder of the workspace when agent content in it is saved, created or deleted."
+          "markdownDescription": "Scan a folder of the workspace when a file in it is saved, and when agent content in it changes outside the editor."
         },
         "spellwarden.scanOnOpen": {
           "type": "boolean",
@@ -53,8 +53,8 @@
           "type": "number",
           "default": 800,
           "minimum": 200,
-          "maximum": 10000,
-          "markdownDescription": "Milliseconds to wait after the last change before a scan starts."
+          "maximum": 5000,
+          "markdownDescription": "Milliseconds to wait after the last change before a scan starts. A scan starts at most 5 seconds after the first change."
         },
         "spellwarden.timeLimitSeconds": {
           "type": "number",

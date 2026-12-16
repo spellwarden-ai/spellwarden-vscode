@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import * as assert from "node:assert/strict";
-import { isAgentContentPath, isFrameworkManifestPath, isFrameworkSourcePath, isSkillMember, mentionsMcpFramework } from "../../agentFiles";
+import { isAgentContentPath, isFrameworkManifestPath, isFrameworkSourcePath, isPackageMember, mentionsMcpFramework } from "../../agentFiles";
 
 test("the file kinds the scanner reads are recognised, whatever their case and depth", () => {
   const yes = [
@@ -60,13 +60,19 @@ test("a file inside a skill is a member, one beside it is not", async () => {
     }
     return names;
   };
-  assert.equal(await isSkillMember("skills/a/scripts/run.sh", list), true);
-  assert.equal(await isSkillMember("skills/a/notes.txt", list), true);
-  assert.equal(await isSkillMember("other/x.py", list), false);
-  assert.equal(await isSkillMember("README.md", list), false);
-  assert.equal(await isSkillMember("node_modules/p/x.js", list), false);
+  assert.equal(await isPackageMember("skills/a/scripts/run.sh", list), true);
+  assert.equal(await isPackageMember("skills/a/notes.txt", list), true);
+  assert.equal(await isPackageMember("other/x.py", list), false);
+  folders["plug"] = [".claude-plugin", "cfg"];
+  folders["plug/.claude-plugin"] = ["plugin.json"];
+  folders["plug/cfg"] = ["my-hooks.json"];
+  assert.equal(await isPackageMember("plug/cfg/my-hooks.json", list), true, "a file of a plugin, which its manifest may name");
+  folders["plug/.claude-plugin"] = ["marketplace.json"];
+  assert.equal(await isPackageMember("plug/cfg/my-hooks.json", list), false);
+  assert.equal(await isPackageMember("README.md", list), false);
+  assert.equal(await isPackageMember("node_modules/p/x.js", list), false);
 });
 
 test("a skill folder that cannot be listed counts as no", async () => {
-  assert.equal(await isSkillMember("a/b/c.txt", async () => { throw new Error("denied"); }), false);
+  assert.equal(await isPackageMember("a/b/c.txt", async () => { throw new Error("denied"); }), false);
 });

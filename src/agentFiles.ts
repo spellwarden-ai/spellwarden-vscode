@@ -1,4 +1,4 @@
-// Which files make the extension scan. The list follows the "What a scan reads" table of the scanner's README: skills,
+// Which files make the extension scan when they change outside the editor (triggers.ts). The list follows the "What a scan reads" table of the scanner's README: skills,
 // instruction files, MCP and agent configuration, plugins, hooks and agent cards, plus the scanner's own settings and
 // baseline, which change what a scan reports. Matching is on the path relative to the workspace folder, whatever its
 // case (the scanner matches that way too), at any depth. A match that the scanner would not read costs one extra scan;
@@ -126,11 +126,12 @@ export function mentionsMcpFramework(text: string): boolean {
 }
 
 /**
- * True when a file lies inside a skill: some folder from its own up to the workspace folder holds a SKILL.md. Every
- * file below a skill's folder is part of the skill, so saving a script of a skill scans the skill. `listFolder` returns
- * the entry names of a folder; a failure counts as "no".
+ * True when a file lies inside a skill or a plugin: some folder from its own up to the workspace folder holds a SKILL.md
+ * or a `.claude-plugin/plugin.json`. Every file below a skill's folder is part of the skill, and a plugin manifest can name
+ * any file of its folder as hooks, servers, commands or agents. `listFolder` returns the entry names of a folder; a failure
+ * counts as "no".
  */
-export async function isSkillMember(
+export async function isPackageMember(
   relative: string,
   listFolder: (relativeFolder: string) => Promise<readonly string[]>,
 ): Promise<boolean> {
@@ -138,15 +139,20 @@ export async function isSkillMember(
   if (segments.length === 0 || inSkippedFolder(segments.map((s) => s.toLowerCase()))) {
     return false;
   }
+  const holds = async (folder: string, name: string): Promise<string | undefined> => {
+    try {
+      return (await listFolder(folder)).find((entry) => entry.toLowerCase() === name);
+    } catch {
+      return undefined;
+    }
+  };
   for (let depth = segments.length - 1; depth >= 0 && segments.length - depth <= 16; depth -= 1) {
     const folder = segments.slice(0, depth).join("/");
-    let names: readonly string[];
-    try {
-      names = await listFolder(folder);
-    } catch {
-      continue;
+    if ((await holds(folder, "skill.md")) !== undefined) {
+      return true;
     }
-    if (names.some((name) => name.toLowerCase() === "skill.md")) {
+    const manifests = await holds(folder, ".claude-plugin");
+    if (manifests !== undefined && (await holds(folder === "" ? manifests : `${folder}/${manifests}`, "plugin.json")) !== undefined) {
       return true;
     }
   }

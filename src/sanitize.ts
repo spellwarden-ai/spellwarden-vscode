@@ -34,7 +34,7 @@ export function plainText(input: unknown, max: number): string {
  */
 export function neutralizeForLog(text: string): string {
   return text
-    .replace(/([A-Za-z][A-Za-z0-9+.-]*):\/\//g, "$1[:]//")
+    .replace(/:\/\//g, "[:]//")
     .replace(/\bwww\./gi, "www[.]")
     .replace(/(^|[\s("'=,;<>[\]])([\\/~]|[A-Za-z]:[\\/])/g, "$1$2 ");
 }

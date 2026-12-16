@@ -54,6 +54,15 @@ test("a link on PATH that leads into the workspace is refused too, and a later g
   assert.deepEqual(found, { ok: true, path: "/usr/bin/spellwarden" });
 });
 
+test("a workspace folder opened through a link is the workspace under its real path too", async () => {
+  const found = await locateScanner({
+    ...base, workspaceFolders: ["/home/a/link"], setting: "", env: { PATH: "/data/repo/.venv/bin:/usr/bin" }, platform: "posix",
+    isExecutable: files("/data/repo/.venv/bin/spellwarden"),
+    realPath: async (p) => p.replace("/home/a/link", "/data/repo"),
+  });
+  assert.equal(found.ok ? "" : found.reason, "in_workspace");
+});
+
 test("Windows: a folder with a different letter case is still the workspace", async () => {
   const found = await locateScanner({ ...base, workspaceFolders: ["C:\\Work\\Repo"], setting: "", env: { Path: "c:\\work\\repo\\bin" }, platform: "win32", isExecutable: files("c:\\work\\repo\\bin\\spellwarden.exe") });
   assert.equal(found.ok ? "" : found.reason, "in_workspace");

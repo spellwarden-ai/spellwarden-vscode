@@ -52,6 +52,8 @@ export async function locateScanner(options: LocateOptions): Promise<Located> {
   const delimiter = options.platform === "win32" ? ";" : ":";
   const names = options.platform === "win32" ? ["spellwarden.exe", "spellwarden.com"] : ["spellwarden"];
   let refused: string | undefined;
+  // A folder opened through a link is the workspace under both of its names.
+  const folders = [...new Set([...options.workspaceFolders, ...(await Promise.all(options.workspaceFolders.map(options.realPath)))])];
   for (const directory of pathVariable.split(delimiter)) {
     const trimmed = directory.trim().replace(/^"(.*)"$/, "$1");
     // A relative PATH entry would make the answer depend on the working directory.
@@ -65,7 +67,7 @@ export async function locateScanner(options: LocateOptions): Promise<Located> {
         continue;
       }
       const real = await options.realPath(candidate);
-      const inside = options.workspaceFolders.some(
+      const inside = folders.some(
         (folder) => relativeInside(folder, candidate, options.platform) !== undefined || relativeInside(folder, real, options.platform) !== undefined,
       );
       if (inside) {
