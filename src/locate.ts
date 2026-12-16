@@ -86,3 +86,36 @@ export async function locateScanner(options: LocateOptions): Promise<Located> {
   }
   return { ok: false, reason: "not_found", detail: "spellwarden was not found on PATH." };
 }
+
+/**
+ * `env` with a PATH that holds no folder of the workspace: relative entries go, and so does an entry that lies inside a
+ * workspace folder, by its path or by where a link leads, or whose `git` does. The scanner takes git from PATH, and a git
+ * that a repository brought (an activated `.venv/bin`, `node_modules/.bin`) would run, and could hide files from the scan.
+ */
+export async function withoutWorkspacePath(options: Pick<LocateOptions, "env" | "platform" | "workspaceFolders" | "realPath">): Promise<Record<string, string | undefined>> {
+  const { platform, realPath } = options;
+  const lib = platform === "win32" ? nodePath.win32 : nodePath.posix;
+  const delimiter = platform === "win32" ? ";" : ":";
+  const folders = [...new Set([...options.workspaceFolders, ...(await Promise.all(options.workspaceFolders.map(realPath)))])];
+  const inside = (path: string): boolean => folders.some((folder) => relativeInside(folder, path, platform) !== undefined);
+  const env: Record<string, string | undefined> = { ...options.env };
+  for (const [name, value] of Object.entries(env)) {
+    if (value === undefined || name.toUpperCase() !== "PATH") {
+      continue;
+    }
+    const kept: string[] = [];
+    for (const entry of value.split(delimiter)) {
+      const directory = entry.trim().replace(/^"(.*)"$/, "$1");
+      if (directory === "" || !lib.isAbsolute(directory)) {
+        continue;
+      }
+      const git = lib.join(directory, platform === "win32" ? "git.exe" : "git");
+      const places = [lib.normalize(directory), await realPath(directory), await realPath(git)];
+      if (!places.some(inside)) {
+        kept.push(entry);
+      }
+    }
+    env[name] = kept.join(delimiter);
+  }
+  return env;
+}

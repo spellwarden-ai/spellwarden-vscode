@@ -17,7 +17,7 @@
 //  - a limit on a number of files (instructions_limit, a2a_cards_limit, framework_code_limit) names no file.
 
 import { findingKey, LIMITS, type Finding, type ParsedReport, type Problem } from "./report";
-import { isFrameworkSourcePath } from "./agentFiles";
+import { isFrameworkManifestPath, isFrameworkSourcePath } from "./agentFiles";
 
 /** What a finding stands on: each kind is judged, and left unjudged, in its own way. */
 export type ItemKind = "skill" | "instructions" | "card" | "code" | "document";
@@ -117,6 +117,10 @@ function leavesUnjudged(error: Problem, finding: ShownFinding, judged: boolean):
   if (path === finding.path) {
     return true; // the file itself was not read, or only in part
   }
+  const folder = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
+  if (finding.kind === "skill" && folder !== finding.item && under(folder, finding.item) && under(finding.path, folder)) {
+    return true; // a folder inside the skill may have become a skill of its own, which was not judged: the outer one was
+  }
   if (judged) {
     return false;
   }
@@ -124,7 +128,11 @@ function leavesUnjudged(error: Problem, finding: ShownFinding, judged: boolean):
     return true;
   }
   if (finding.kind === "code") {
-    return error.code === "time_limit" && isFrameworkSourcePath(path) && notBefore(finding.path, path);
+    // Without the manifest that names the framework, the source below it is not looked at.
+    return (error.code === "time_limit" && isFrameworkSourcePath(path) && notBefore(finding.path, path)) || (isFrameworkManifestPath(path) && under(finding.path, folder));
+  }
+  if (finding.kind === "instructions" && /(?:^|\/)skill\.md$/i.test(path) && under(finding.path, folder)) {
+    return true; // a skill owns the instruction files below it: they are not judged when the skill is not
   }
   // The files that a plugin manifest or a marketplace names are read through it: without it they are not looked for.
   const manifest = PLUGIN_MANIFEST.exec(path);

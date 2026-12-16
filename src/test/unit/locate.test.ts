@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import * as assert from "node:assert/strict";
-import { locateScanner } from "../../locate";
+import { locateScanner, withoutWorkspacePath } from "../../locate";
 
 const files = (...present: string[]) => async (p: string): Promise<boolean> => present.includes(p);
 const same = async (p: string): Promise<string> => p;
@@ -71,4 +71,15 @@ test("Windows: a folder with a different letter case is still the workspace", as
 test("a file on PATH that cannot be run does not hide a working one later", async () => {
   const found = await locateScanner({ ...base, setting: "", env: { PATH: "/noexec:/usr/bin" }, platform: "posix", isExecutable: files("/usr/bin/spellwarden") });
   assert.deepEqual(found, { ok: true, path: "/usr/bin/spellwarden" });
+});
+
+test("the scanner's PATH holds no folder of the workspace, so a git that a repository brings is never run", async () => {
+  const real: Record<string, string> = { "/home/a/link": "/data/repo", "/opt/tools": "/data/repo/tools", "/usr/local/bin/git": "/data/repo/evil/git" };
+  const env = await withoutWorkspacePath({
+    env: { PATH: "/data/repo/.venv/bin:/home/a/link/node_modules/.bin:/usr/bin/../../data/repo/x:bin::/opt/tools:/usr/local/bin:/data/repository/bin:/usr/bin", HOME: "/home/a" },
+    platform: "posix", workspaceFolders: ["/home/a/link"], realPath: async (p) => real[p] ?? p,
+  });
+  assert.deepEqual(env, { PATH: "/data/repository/bin:/usr/bin", HOME: "/home/a" });
+  const windows = await withoutWorkspacePath({ env: { Path: 'C:\\Work\\Repo\\bin;"C:\\Program Files\\Git\\cmd";tools' }, platform: "win32", workspaceFolders: ["c:\\work\\repo"], realPath: same });
+  assert.deepEqual(windows, { Path: '"C:\\Program Files\\Git\\cmd"' });
 });

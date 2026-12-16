@@ -93,6 +93,26 @@ test("a broken plugin manifest keeps the findings of the files that are read onl
   }
 });
 
+test("a SKILL.md that could not be read keeps the instruction files it now owns, and no other", () => {
+  const items: [string, string][] = [["instructions", "AGENTS.md"], ["instructions", "pkg/CLAUDE.md"]];
+  const before = { findings: [{ path: "AGENTS.md" }, { path: "pkg/CLAUDE.md" }], items };
+  assert.deepEqual(kept(before, { errors: [["unreadable", "SKILL.md"]] }), ["AGENTS.md", "pkg/CLAUDE.md"]);
+  assert.deepEqual(kept(before, { errors: [["unreadable", "pkg/SKILL.md"]], items: [items[0]!] }), ["pkg/CLAUDE.md"]);
+  assert.deepEqual(kept(before, { errors: [["unreadable", "SKILL.md"]], items }), [], "both were judged");
+});
+
+test("a nested skill that could not be read keeps the findings of its folder, though the outer skill was judged", () => {
+  const before = { findings: [inSkill("s"), inSkill("s", "sub/x.md")], skills: ["s"] };
+  for (const path of ["s/sub/SKILL.md", "s/sub/other.md"]) {
+    assert.deepEqual(kept(before, { skills: ["s"], errors: [["unreadable", path]] }), ["s/sub/x.md"], path);
+  }
+});
+
+test("a framework manifest that could not be read keeps the findings in the source below it", () => {
+  const before = { findings: ["app/agent.py", "other/agent.py"].map((path) => ({ rule: "SW-CFG-003", path, item: `${path}#srv` })) };
+  assert.deepEqual(kept(before, { errors: [["unreadable", "app/pyproject.toml"]] }), ["app/agent.py"]);
+});
+
 test("a finding that the new report accepts does not stay as an earlier one", () => {
   const before = { findings: [inSkill("s/a")], skills: ["s/a"] };
   assert.deepEqual(kept(before, { findings: [inSkill("s/a", "SKILL.md", { suppressed: true })], skills: [], errors: [["unreadable", "s/a/x"]] }), []);

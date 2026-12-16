@@ -6,7 +6,7 @@ import { promises as fs, constants as fsConstants } from "node:fs";
 import * as nodePath from "node:path";
 import { NOTHING_SHOWN, type Shown } from "./earlier";
 import { checkScannerVersion, keepAll, scanFolder, type ScanParams } from "./folderScan";
-import { INSTALL_COMMAND, locateScanner, UPGRADE_COMMAND } from "./locate";
+import { INSTALL_COMMAND, locateScanner, UPGRADE_COMMAND, withoutWorkspacePath } from "./locate";
 import { describeAll, type Level, type Plan, type ScanState } from "./model";
 import { relativeInside, type Platform } from "./paths";
 import { clampInt } from "./scanArgs";
@@ -173,6 +173,18 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
     }
   };
 
+  const realPath = async (p: string): Promise<string> => {
+    try {
+      return await fs.realpath(p);
+    } catch {
+      return p;
+    }
+  };
+
+  /** What the scanner may see of this process's environment: no program of the workspace is on its PATH. */
+  const scannerEnv = async (): Promise<Record<string, string | undefined>> =>
+    withoutWorkspacePath({ env: process.env, platform, workspaceFolders: (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath), realPath });
+
   /** Finds the scanner and checks its version. Returns a state when the scan cannot start. */
   const prepareScanner = async (cwd: string): Promise<string | ScanState> => {
     if (scannerPath !== undefined) {
@@ -185,13 +197,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
       platform,
       isExecutable,
       workspaceFolders: (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath),
-      realPath: async (p) => {
-        try {
-          return await fs.realpath(p);
-        } catch {
-          return p;
-        }
-      },
+      realPath,
     });
     if (search !== scannerSearch) {
       return prepareScanner(cwd);
@@ -207,7 +213,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
       );
       return state;
     }
-    const check = await checkScannerVersion(located.path, process.env, cwd);
+    const check = await checkScannerVersion(located.path, await scannerEnv(), cwd);
     if (search !== scannerSearch) {
       return prepareScanner(cwd); // the workspace folders or the setting changed: the program may now lie inside one
     }
@@ -237,7 +243,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
     }
   };
 
-  const scanParams = (record: FolderRecord, executable: string, cwd: string): ScanParams => {
+  const scanParams = (record: FolderRecord, executable: string, cwd: string, parentEnv: ScanParams["parentEnv"]): ScanParams => {
     const root = record.folder.uri.fsPath;
     return {
       executable,
@@ -248,7 +254,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
       // Only whether the file is there: what is in it is the scanner's to read.
       hasOwnSettings: () => exists(nodePath.join(root, ".spellwarden", "config.yml")),
       timeLimitSeconds: config().timeLimit,
-      parentEnv: process.env,
+      parentEnv,
       platform,
     };
   };
@@ -264,7 +270,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
       const cwd = await ensureNeutralCwd();
       const prepared = await prepareScanner(cwd);
       if (typeof prepared !== "string") {
-        const next = await keepAll(scanParams(record, "", cwd));
+        const next = await keepAll(scanParams(record, "", cwd, {}));
         if (records.get(key) !== record) {
           return;
         }
@@ -273,7 +279,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
         log(record.folder.name, [`Not scanned: ${prepared.kind === "missing" ? prepared.detail : ""}`]);
         return;
       }
-      const result = await scanFolder({ ...scanParams(record, prepared, cwd), signal });
+      const result = await scanFolder({ ...scanParams(record, prepared, cwd, await scannerEnv()), signal });
       if (records.get(key) !== record) {
         return;
       }
@@ -286,7 +292,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
     onError: (key, error) => {
       const record = records.get(key);
       if (record !== undefined) {
-        void keepAll(scanParams(record, "", "")).then((next) => {
+        void keepAll(scanParams(record, "", "", {})).then((next) => {
           if (records.get(key) === record) {
             apply(record, next);
           }
