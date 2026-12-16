@@ -41,6 +41,12 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
   const records = new Map<string, FolderRecord>();
   const notified = new Set<string>();
   let scannerPath: string | undefined;
+  /** Counts the times the scanner must be looked for again: a search that began before one is not used. */
+  let scannerSearch = 0;
+  const forgetScanner = (): void => {
+    scannerPath = undefined;
+    scannerSearch += 1;
+  };
   let neutralCwd: string | undefined;
 
   const config = (): { scanOnSave: boolean; scanOnOpen: boolean; debounceMs: number; timeLimit: number } => {
@@ -172,6 +178,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
     if (scannerPath !== undefined) {
       return scannerPath;
     }
+    const search = scannerSearch;
     const located = await locateScanner({
       setting: scannerSetting(),
       env: process.env,
@@ -186,6 +193,9 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
         }
       },
     });
+    if (search !== scannerSearch) {
+      return prepareScanner(cwd);
+    }
     if (!located.ok) {
       const state: ScanState = { kind: "missing", reason: located.reason === "not_found" ? "not_found" : "bad_setting", detail: located.detail };
       notifyOnce(
@@ -198,6 +208,9 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
       return state;
     }
     const check = await checkScannerVersion(located.path, process.env, cwd);
+    if (search !== scannerSearch) {
+      return prepareScanner(cwd); // the workspace folders or the setting changed: the program may now lie inside one
+    }
     if (!check.ok) {
       const reason = check.reason === "too_old" ? "too_old" : "unreadable_version";
       notifyOnce(
@@ -392,13 +405,13 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
     vscode.workspace.onDidSaveTextDocument((doc) => void handleFile(doc.uri, "save")),
     vscode.workspace.onDidChangeWorkspaceFolders((event) => {
       // A program found before may lie inside a folder that is now part of the workspace: look for the scanner again.
-      scannerPath = undefined;
+      forgetScanner();
       event.removed.forEach(removeFolder);
       event.added.forEach(addFolder);
     }),
     vscode.workspace.onDidChangeConfiguration((event) => {
       if (event.affectsConfiguration("spellwarden.scannerPath")) {
-        scannerPath = undefined;
+        forgetScanner();
         notified.clear();
         records.forEach((_r, key) => scheduler.runNow(key));
       }

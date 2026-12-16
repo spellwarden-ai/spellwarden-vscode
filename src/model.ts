@@ -202,9 +202,10 @@ export function describeState(state: ScanState): Description {
       };
     case "clean":
       return {
-        text: state.leftOut.length > 0 ? "no open findings, parts left out" : "no open findings",
+        text: state.leftOut.length > 0 ? "no open findings, parts left out" : state.ownSettings ? "no open findings, own scanner settings" : "no open findings",
         detail: `No finding is open in what the scanner read.${leftOutText(state.leftOut)}${state.suppressed > 0 ? ` ${plural(state.suppressed, "finding is", "findings are")} accepted by a baseline or a reviewed line.` : ""}${scopeText(state.ownSettings)}`,
-        level: state.leftOut.length > 0 ? "warn" : "ok",
+        // The folder's own settings can leave anything out, and they come with the folder: never shown as plainly good.
+        level: state.leftOut.length > 0 || state.ownSettings ? "warn" : "ok",
       };
     case "findings":
       return {

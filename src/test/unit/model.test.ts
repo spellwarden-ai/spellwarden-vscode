@@ -31,6 +31,8 @@ test("every error has a way out, and the connected-mode ones say the extension n
 test("the wording of each state", () => {
   assert.equal(describeState({ kind: "clean", suppressed: 0, leftOut: [], ownSettings: false }).level, "ok");
   assert.equal(describeState({ kind: "clean", suppressed: 0, leftOut: [], ownSettings: false }).text, "no open findings");
+  const own = describeState({ kind: "clean", suppressed: 0, leftOut: [], ownSettings: true });
+  assert.deepEqual([own.text, own.level], ["no open findings, own scanner settings", "warn"]);
   assert.equal(describeState({ kind: "findings", count: 2, omitted: 0, suppressed: 0, leftOut: [], ownSettings: false }).text, "2 findings");
   assert.equal(describeState({ kind: "findings", count: 1, omitted: 0, suppressed: 0, leftOut: [], ownSettings: false }).text, "1 finding");
   const incomplete = describeState({ kind: "incomplete", unread: 1, findings: 0, detail: "x", kept: 0 });
