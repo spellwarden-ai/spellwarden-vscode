@@ -1,7 +1,8 @@
 // Starts a real VS Code (downloaded once by @vscode/test-electron), opens a temporary workspace that holds a skill,
 // and runs suite.ts inside it. The scanner must be on PATH, or in the folder named by SPELLWARDEN_TEST_SCANNER_DIR.
+// With SPELLWARDEN_TEST_VSIX set, that package is installed and tested as a user gets it; without it, the folder's own build.
 
-import { runTests } from "@vscode/test-electron";
+import { runTests, runVSCodeCommand } from "@vscode/test-electron";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -37,21 +38,37 @@ async function main(): Promise<void> {
   if (scannerDir) {
     env["PATH"] = `${scannerDir}${path.delimiter}${process.env["PATH"] ?? ""}`;
   }
+  const version = process.env["VSCODE_TEST_VERSION"] ?? "stable";
+  const profile = ["--user-data-dir", path.join(temp, "user-data"), "--extensions-dir", path.join(temp, "extensions")];
+  const vsix = process.env["SPELLWARDEN_TEST_VSIX"];
+  let developmentPath = extensionDevelopmentPath;
+  if (vsix) {
+    const installed = await runVSCodeCommand(["--install-extension", path.resolve(vsix), ...profile], {
+      version,
+      // Under WSL the `code` script asks a question on the terminal, unless this is set.
+      spawn: { env: { ...process.env, DONT_PROMPT_WSL_INSTALL: "1" }, stdio: ["ignore", "pipe", "pipe"] },
+    });
+    console.log(installed.stdout);
+    env["SPELLWARDEN_TEST_INSTALLED"] = "1";
+    // VS Code runs tests only beside an extension under development: an empty one, so that the installed one is tested.
+    developmentPath = path.join(temp, "host");
+    fs.mkdirSync(developmentPath);
+    fs.writeFileSync(path.join(developmentPath, "package.json"), JSON.stringify({ name: "host", publisher: "test", version: "0.0.1", engines: { vscode: "*" } }));
+  }
   const launchArgs = [
     workspaceFile,
-    "--disable-extensions",
+    ...(vsix ? [] : ["--disable-extensions"]),
     "--disable-workspace-trust",
     "--disable-gpu",
-    "--user-data-dir", path.join(temp, "user-data"),
-    "--extensions-dir", path.join(temp, "extensions"),
+    ...profile,
   ];
   if (process.platform === "linux") {
     launchArgs.push("--no-sandbox");
   }
   try {
     await runTests({
-      version: process.env["VSCODE_TEST_VERSION"] ?? "stable",
-      extensionDevelopmentPath,
+      version,
+      extensionDevelopmentPath: developmentPath,
       extensionTestsPath,
       launchArgs,
       extensionTestsEnv: env,

@@ -4,9 +4,10 @@ name: publish-vscode
 # (OIDC): no token is stored. The Marketplace policy names this repository, this workflow file and the environment
 # vscode-marketplace. Only v* tags may use that environment.
 #
-# Only a release tag v<x.y.z> publishes, and only when the tag equals the version in package.json. There is no manual
-# run: a branch is never published. The unit tests and the integration test (a real VS Code and the real scanner) must
-# pass on Linux and Windows, in this same run, before the package is made and published.
+# Only a release tag v<x.y.z> publishes, only when the tag equals the version in package.json, and only when its commit is
+# on main. There is no manual run: a branch is never published. The package is built once, in the job `package`. The
+# integration test installs that file in a real VS Code, with the real scanner, on Linux and Windows, and the job
+# `publish` publishes the same file: both check it against the SHA-256 that `package` gave.
 on:
   push:
     tags: ["v*"]
@@ -40,13 +41,56 @@ jobs:
         run: npm run build
       - name: Run the unit tests
         run: npm test
-      - name: Package the extension and check its file list
-        run: |
-          npx --no-install vsce package --no-dependencies --out spellwarden.vsix
-          node tools/check-vsix.js
+
+  package:
+    needs: unit
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      sha256: ${{ steps.hash.outputs.sha256 }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version: "22"
+      - name: Read the version
+        id: version
+        run: echo "version=$(jq -r .version package.json)" >> "$GITHUB_OUTPUT"
+      - name: Check the tag against the version
+        run: test "refs/tags/v${VERSION}" = "${GITHUB_REF}"
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+      - name: Check that the tagged commit is on main
+        run: git merge-base --is-ancestor HEAD refs/remotes/origin/main
+      - name: Install the pinned tools
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Build
+        run: npm run build
+      - name: Package the extension
+        run: node_modules/.bin/vsce package --no-dependencies --out "spellwarden-${VERSION}.vsix"
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+      - name: Check the package's file list
+        run: node tools/check-vsix.js
+      - name: Take the hash of the package
+        id: hash
+        run: echo "sha256=$(sha256sum "spellwarden-${VERSION}.vsix" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+      - name: Keep the package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: vsix
+          path: spellwarden-${{ steps.version.outputs.version }}.vsix
+          if-no-files-found: error
 
   integration:
-    needs: unit
+    needs: package
     strategy:
       fail-fast: false
       matrix:
@@ -78,56 +122,29 @@ jobs:
           echo "SPELLWARDEN_TEST_SCANNER_DIR=$DIR" >> "$GITHUB_ENV"
       - name: Install the pinned tools
         run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Fetch the package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: vsix
+      - name: Check that it is the package that was built
+        shell: bash
+        run: echo "${SHA256}  spellwarden-${VERSION}.vsix" | sha256sum --check --strict -
+        env:
+          SHA256: ${{ needs.package.outputs.sha256 }}
+          VERSION: ${{ needs.package.outputs.version }}
       - name: Run the integration test (Linux, under a virtual display)
         if: runner.os == 'Linux'
         run: xvfb-run -a npm run test:integration
+        env:
+          SPELLWARDEN_TEST_VSIX: spellwarden-${{ needs.package.outputs.version }}.vsix
       - name: Run the integration test (Windows)
         if: runner.os == 'Windows'
         run: npm run test:integration
-
-  package:
-    needs: [unit, integration]
-    runs-on: ubuntu-24.04
-    outputs:
-      version: ${{ steps.version.outputs.version }}
-    steps:
-      - name: Check out the repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
-        with:
-          node-version: "22"
-      - name: Read the version
-        id: version
-        run: echo "version=$(jq -r .version package.json)" >> "$GITHUB_OUTPUT"
-      - name: Check the tag against the version
-        run: test "refs/tags/v${VERSION}" = "${GITHUB_REF}"
         env:
-          VERSION: ${{ steps.version.outputs.version }}
-      - name: Install the pinned tools
-        run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Build
-        run: npm run build
-      - name: Run the unit tests
-        run: npm test
-      - name: Package the extension
-        run: node_modules/.bin/vsce package --no-dependencies --out "spellwarden-${VERSION}.vsix"
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-      - name: Check the package's file list
-        run: node tools/check-vsix.js
-      - name: Keep the package
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
-        with:
-          name: vsix
-          path: spellwarden-${{ steps.version.outputs.version }}.vsix
-          if-no-files-found: error
+          SPELLWARDEN_TEST_VSIX: spellwarden-${{ needs.package.outputs.version }}.vsix
 
   publish:
-    needs: package
+    needs: [package, integration]
     runs-on: ubuntu-24.04
     environment: vscode-marketplace
     permissions:
@@ -148,6 +165,11 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           name: vsix
+      - name: Check that it is the package that was tested
+        run: echo "${SHA256}  spellwarden-${VERSION}.vsix" | sha256sum --check --strict -
+        env:
+          SHA256: ${{ needs.package.outputs.sha256 }}
+          VERSION: ${{ needs.package.outputs.version }}
       - name: Publish with trusted publishing
         run: node_modules/.bin/vsce publish --oidc --skip-duplicate --packagePath "spellwarden-${VERSION}.vsix"
         env:
