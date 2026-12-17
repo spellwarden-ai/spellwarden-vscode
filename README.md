@@ -36,6 +36,10 @@ The scanner decides what it reads, and the extension does not check it. These pa
 
 When the scanner itself reports a part it left out, the status says `parts left out` and the tooltip names it. A folder with its own scanner settings and nothing open says `no open findings, own scanner settings`, never the plain form.
 
+## Where to get it
+
+[Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=spellwarden.spellwarden) for VS Code. [Open VSX](https://open-vsx.org/extension/spellwarden/spellwarden) has the same file, for editors that install from there, such as Cursor and VSCodium. The extension is tested in VS Code.
+
 ## What it needs
 
 - VS Code 1.90 or later, on a folder on disk and a [trusted workspace](https://code.visualstudio.com/docs/editor/workspace-trust). The extension is off in an untrusted workspace and in a virtual one.
