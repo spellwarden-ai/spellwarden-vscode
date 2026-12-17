@@ -70,6 +70,8 @@ export const FORCED_ENV: Readonly<Record<string, string>> = {
   SPELLWARDEN_PROBE: "false",
   SPELLWARDEN_PROBE_PRIVATE: "false",
   SPELLWARDEN_OSV: "false",
+  // The scanner's live list of advisories, from 1.37.0 on. Only the variable: an older scanner refuses a flag it does not know.
+  SPELLWARDEN_ADVISORIES_LIVE: "false",
   SPELLWARDEN_UPLOAD: "false",
   PYTHONUTF8: "1",
   PYTHONIOENCODING: "utf-8",

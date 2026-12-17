@@ -56,7 +56,7 @@ The extension runs two commands and nothing else: `spellwarden version`, and thi
 spellwarden scan <folder> --format json --fail-on never --no-probe --no-probe-private --no-osv --no-upload --no-telemetry --no-invite --time-limit 60 --quiet
 ```
 
-- No probe of MCP servers, no lookup of known vulnerabilities (OSV), no model analysis, no upload to a Spellwarden organisation, no usage ping, and no connected mode.
+- No probe of MCP servers, no lookup of known vulnerabilities (OSV), no live list of advisories (a scanner option from 1.37.0 on), no model analysis, no upload to a Spellwarden organisation, no usage ping, and no connected mode.
 - The same switches are also set in the environment of the program, and the program gets only the variables it needs to start: your credentials for connected mode, proxy settings and CI variables are not passed on. A `.spellwarden/config.yml` in the workspace that asks for probing, a lookup or connected mode cannot switch them on.
 - The scanner is started without a shell, with an argument array and a time limit, and its output is read as untrusted data with size bounds. Paths in its report are checked to be inside the folder. Messages are plain text.
 - A `connected` section in the workspace's `.spellwarden/config.yml`, `required: true` included, is read and ignored: the scanner applies `required` only in a CI run, and the extension's environment holds no CI variables. Such a repository is scanned in free mode, and nothing is sent.
