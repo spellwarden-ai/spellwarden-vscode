@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.1
+
+- Every notice of the scanner up to 1.46.0 has its own words. A submodule or nested repository that a scan did not enter, new in scanner 1.46.0, is shown as left out, with the way to scan it. One that holds agent content makes the scan incomplete.
+
 ## 0.1.0
 
 First release.
