@@ -1,5 +1,5 @@
 // What each notice of the scanner means for a local scan, decided for every code the scanner can send (its
-// src/spellwarden_cli/report.py NOTICE_CODES, 1.36.0). Three effects:
+// src/spellwarden_cli/report.py NOTICE_CODES, 1.46.0). Three effects:
 //
 //  - incomplete: content was skipped that may be agent content; the scan is shown as incomplete;
 //  - left_out:   the scan finished, and part of the content or part of the judgement was left out by design; the state is
@@ -23,6 +23,12 @@ const LEFT_OUT_TEXT: Readonly<Record<string, string>> = {
   file_too_large: "a file over 10 MiB that is not agent content was not read",
   // The walk that replaces git's listing skips folders that git would list (files.py `_walk`: node_modules, .venv, venv).
   git_unavailable: "git could not list the files, so the folder was walked, and virtual environments and node_modules were not entered",
+  // From scanner 1.46.0 on. One that holds agent content is the error `nested_repository_unread` too, which makes the scan incomplete.
+  nested_repository: "a submodule, a nested repository or a linked worktree was not entered; scan that folder by itself",
+  archive_not_read: "an archive in a format the scanner does not open was not read",
+  advisories_not_compared: "the folder is in no git repository, so no published advisory was compared by address",
+  advisories_ignored_files: "a skill holds files that git ignores, and no published advisory lists its content with or without them",
+  advisory_findings_truncated: "more findings from published advisories than the scanner keeps were left out of the report",
   skill_name_case: "a file is named like SKILL.md in other letter case, and the scanner takes it as a skill only inside a skills folder",
   symlink_skipped: "a linked file or folder was not followed, so what it leads to was not judged",
   archive_members_not_read: "script or Markdown members of archives were not read",
@@ -56,6 +62,9 @@ const NONE: ReadonlySet<string> = new Set([
   "tools_changed", "tools_not_compared", "description_lint", "model_assisted", "analysis_incomplete", "analyzer_no_key",
   "staged_credentials_ignored", "staged_connected_required", "osv_fork_disabled", "osv_lookup_incomplete", "osv_record_unread",
   "osv_not_looked_up", "osv_db_age", "dependency_findings_not_uploaded", "package_sources_accepted",
+  "advisories_live", "advisories_not_looked_up", "advisories_feed_disagrees", "advisories_cache_unused",
+  "advisory_withdrawn", "advisory_findings_not_uploaded", "registry_server_unreachable", "attestations_not_saved",
+  "attestation_not_available",
 ]);
 
 export function classifyNotice(code: string): NoticeEffect {

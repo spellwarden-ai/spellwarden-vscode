@@ -2,7 +2,7 @@
   "name": "spellwarden",
   "displayName": "Spellwarden",
   "description": "Checks the agent skills, MCP servers and agent instruction files in your workspace with the local Spellwarden scanner, and shows each finding in place with the fix. Nothing leaves your machine.",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "publisher": "spellwarden",
   "license": "Apache-2.0",
   "icon": "icon.png",
