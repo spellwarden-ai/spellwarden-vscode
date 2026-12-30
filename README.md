@@ -32,7 +32,7 @@ The scanner decides what it reads, and the extension does not check it. These pa
 - Outside git, or when git cannot list the files: `node_modules`, `.venv`, `venv` and `__pycache__`.
 - What the folder's own scanner settings leave out: `exclude`, `include` and `instructions: false` in `.spellwarden/config.yml`. The status and the tooltip say when a folder has such a file. The extension looks only at whether it exists. A repository you did not write can bring one, so read it.
 - Findings that a baseline (`.spellwarden/baseline.yml`) or a reviewed line accepts. The tooltip counts them when nothing else is open.
-- Kinds of file the scanner has no rule for. Its README lists what it reads under [What a scan reads](https://github.com/spellwarden-ai/spellwarden#what-a-scan-reads).
+- Kinds of file the scanner has no rule for. Its documentation lists what it reads under [What a scan reads](https://github.com/spellwarden-ai/spellwarden/blob/main/docs/what-a-scan-reads.md#what-a-scan-reads).
 
 When the scanner itself reports a part it left out, the status says `parts left out` and the tooltip names it. A folder with its own scanner settings and nothing open says `no open findings, own scanner settings`, never the plain form.
 
